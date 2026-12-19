@@ -29,3 +29,7 @@ Merged patches:
   placements anchored across window resize and line reflow, and limit
   placement movement to the scrolled region (DECSTBM, insert/delete
   lines) so images no longer drift relative to terminal text.
+- `04-terminal-graphics-keep-scrollback-placements.patch` — keep
+  scrollback-anchored placements during column reflow/reflow-on-scrollbar
+  so earlier images (for example the first image printed during shell
+  startup) are not dropped.

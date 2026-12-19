@@ -354,8 +354,6 @@ void Screen::resizeImage(int new_lines, int new_columns)
         return;
     }
 
-    const bool columnsChanged = (new_columns != _columns);
-    const bool reflowEnabled = _enableReflowLines && columnsChanged;
 
     // Helper lambdas keeping image placements anchored while resizing/reflowing.
     auto shiftAllPlacements = [this](int delta) {
@@ -380,20 +378,6 @@ void Screen::resizeImage(int new_lines, int new_columns)
                 p->row -= 1;
         }
     };
-
-    // Reflowing history lines changes their numbering abruptly; drop placements
-    // anchored purely in scrollback for column reflows. Screen placements are
-    // tracked below.
-    if (reflowEnabled && _hasGraphics) {
-        auto it = _graphicsPlacements.begin();
-        while (it != _graphicsPlacements.end()) {
-            if (it->get()->row < 0)
-                it = _graphicsPlacements.erase(it);
-            else
-                ++it;
-        }
-        _hasGraphics = !_graphicsPlacements.empty();
-    }
 
     // Adjust scroll position, and fix glitches
     _oldTotalLines = getLines() + getHistLines();
