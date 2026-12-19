@@ -697,7 +697,7 @@ private:
     void clearImage(int loca, int loce, char c, bool resetLineRendition = true);
     void eraseBlock(int y, int x, int height, int width);
     void addPlacement(std::unique_ptr<TerminalGraphicsPlacement_t> &placement);
-    void scrollPlacements(int n, qint64 below = INT64_MAX, qint64 above = INT64_MAX);
+    void scrollPlacements(int n, qint64 minRow = INT64_MAX, qint64 maxRow = INT64_MAX);
 
     //move screen image between 'sourceBegin' and 'sourceEnd' to 'dest'.
     //the parameters are specified as offsets from the start of the screen image.
@@ -706,7 +706,7 @@ private:
     //NOTE: moveImage() can only move whole lines
     void moveImage(int dest, int sourceBegin, int sourceEnd);
     // scroll up 'i' lines in current region, clearing the bottom 'i' lines
-    void scrollUp(int from, int i);
+    void scrollUp(int from, int i, bool anchorAdvance = false);
     // scroll down 'i' lines in current region, clearing the top 'i' lines
     void scrollDown(int from, int i);
 

@@ -25,3 +25,7 @@ Merged patches:
   deletion and queries) and Sixel (DCS `q`) image display in
   `3rdparty/terminalwidget`, with DA `?62;1;4c`, CSI 14t/16t/18t
   replies and PTY pixel-size (`ws_xpixel`/`ws_ypixel`) reporting.
+- `03-terminal-graphics-placement-stability.patch` — keep graphics
+  placements anchored across window resize and line reflow, and limit
+  placement movement to the scrolled region (DECSTBM, insert/delete
+  lines) so images no longer drift relative to terminal text.
