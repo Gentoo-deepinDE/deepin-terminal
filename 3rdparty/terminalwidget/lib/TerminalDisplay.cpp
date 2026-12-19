@@ -269,6 +269,9 @@ unsigned short Konsole::vt100_graphics[32] =
 
 void TerminalDisplay::fontChange(const QFont&)
 {
+    const int oldFontWidth = _fontWidth;
+    const int oldFontHeight = _fontHeight;
+
     QFontMetrics fm(font());
     _fontHeight = fm.height() + _lineSpacing;
 
@@ -301,6 +304,14 @@ void TerminalDisplay::fontChange(const QFont&)
         _fontWidth=1;
 
     _fontAscent = fm.ascent();
+
+    if (_screenWindow && _screenWindow->screen()
+        && oldFontWidth > 0 && oldFontHeight > 0
+        && (oldFontWidth != _fontWidth || oldFontHeight != _fontHeight)) {
+        _screenWindow->screen()->scaleGraphicsPlacements(
+            static_cast<qreal>(_fontWidth) / static_cast<qreal>(oldFontWidth),
+            static_cast<qreal>(_fontHeight) / static_cast<qreal>(oldFontHeight));
+    }
 
     emit changedFontMetricSignal( _fontHeight, _fontWidth );
     propagateSize();
@@ -1722,10 +1733,14 @@ void TerminalDisplay::drawGraphics(QPainter &paint, const QRect &rect, bool abov
     const int leftPadding = contentsRect().left() * 2;
     const int topPadding = contentsRect().top() * 2;
     const int scrollDelta = _fontHeight * (_screenWindow->currentLine() - screen->getHistLines());
-    const QRect clipRect = imageToWidget(rect).adjusted(-2, -2, 2, 2);
+    const QRect gridRect(leftPadding, topPadding, _columns * _fontWidth, _lines * _fontHeight);
+    const QRect clipRect = imageToWidget(rect).adjusted(-2, -2, 2, 2).intersected(gridRect);
+    if (clipRect.isEmpty())
+        return;
 
     paint.save();
     paint.setClipRect(clipRect);
+    paint.setRenderHint(QPainter::SmoothPixmapTransform, true);
     const qreal savedOpacity = paint.opacity();
     for (unsigned int i = 0;; ++i) {
         TerminalGraphicsPlacement_t *p = screen->getGraphicsPlacement(i);
@@ -1735,13 +1750,24 @@ void TerminalDisplay::drawGraphics(QPainter &paint, const QRect &rect, bool abov
             continue;
         if (p->pixmap.isNull())
             continue;
-        const int x = leftPadding + p->col * _fontWidth + p->X;
-        const int y = topPadding + p->row * _fontHeight - scrollDelta + p->Y;
-        const QRectF dst(x, y, p->pixmap.width(), p->pixmap.height());
+        const int x = leftPadding + p->col * _fontWidth + qRound(static_cast<qreal>(p->X) * p->scaleX);
+        const int y = topPadding + p->row * _fontHeight - scrollDelta + qRound(static_cast<qreal>(p->Y) * p->scaleY);
+        const QRectF dst(x, y,
+                         p->pixmap.width() * p->scaleX,
+                         p->pixmap.height() * p->scaleY);
         if (!dst.intersects(clipRect))
             continue;
+        const QRect placementRect(x, y,
+                                  qMax(1, p->cols * _fontWidth),
+                                  qMax(1, p->rows * _fontHeight));
+        const QRect placementClip = clipRect.intersected(placementRect);
+        if (placementClip.isEmpty())
+            continue;
+        paint.save();
+        paint.setClipRect(placementClip);
         paint.setOpacity(savedOpacity * p->opacity);
         paint.drawPixmap(dst, p->pixmap, QRectF(0, 0, p->pixmap.width(), p->pixmap.height()));
+        paint.restore();
     }
     paint.setOpacity(savedOpacity);
     paint.restore();

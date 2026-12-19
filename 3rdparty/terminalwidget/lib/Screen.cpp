@@ -394,7 +394,51 @@ void Screen::resizeImage(int new_lines, int new_columns)
             shiftAllPlacements(-1);
             cursorLine--;
         }
+        // History line numbers change when wrapped lines are reflowed. Map
+        // placement anchors through the reflow so images in scrollback stay
+        // attached to the same logical line.
+        const int oldHistLines = _history->getLines();
+        const bool mapPlacements = _hasGraphics && oldHistLines > 0;
+        QVector<int> historyLineMap;
+        if (mapPlacements) {
+            historyLineMap.resize(oldHistLines);
+            const int reflowStart = qMax(0, oldHistLines - _history->maxReflowLines());
+            for (int i = 0; i < reflowStart; ++i)
+                historyLineMap[i] = i;
+            int currentPos = reflowStart;
+            int newLineStart = reflowStart;
+            while (currentPos < oldHistLines) {
+                int groupStart = currentPos;
+                int groupEnd = currentPos;
+                int totalLength = _history->getLineLen(currentPos);
+                while (groupEnd < oldHistLines - 1 && _history->isWrappedLine(groupEnd)) {
+                    ++groupEnd;
+                    totalLength += _history->getLineLen(groupEnd);
+                }
+                const int newLineCount = qMax(1, (totalLength + new_columns - 1) / new_columns);
+                int offset = 0;
+                for (int line = groupStart; line <= groupEnd; ++line) {
+                    const int clampedOffset = totalLength > 0 ? qMin(offset, totalLength - 1) : 0;
+                    historyLineMap[line] = newLineStart + qMin(newLineCount - 1, clampedOffset / new_columns);
+                    offset += _history->getLineLen(line);
+                }
+                newLineStart += newLineCount;
+                currentPos = groupEnd + 1;
+            }
+        }
+
         auto removedLines = _history->reflowLines(new_columns);
+
+        if (mapPlacements) {
+            const int newHistLines = _history->getLines();
+            for (auto &placement : _graphicsPlacements) {
+                if (placement->row >= 0)
+                    continue;
+                const int oldIndex = oldHistLines + placement->row;
+                if (oldIndex >= 0 && oldIndex < historyLineMap.size())
+                    placement->row = historyLineMap[oldIndex] - newHistLines;
+            }
+        }
 
         // If _history size > max _history size it will drop a line from _history.
         // We need to verify if we need to remove a URL.
@@ -1871,18 +1915,22 @@ void Screen::addPlacement(QPixmap pixmap,
     if (!leaveText)
         eraseBlock(row, col, rows, cols);
     addPlacement(p);
-    int needScroll = qBound(0, row + rows - _lines, rows);
-    if (moveCursor && scrolling && needScroll > 0) {
-        while (needScroll > 0) {
-            scrollUp(qMin(needScroll, _lines));
-            if (!leaveText)
-                eraseBlock(qMax(0, _lines - needScroll - 1), col, needScroll + 1, cols);
-            needScroll -= _lines;
-        }
+    const int needScroll = qBound(0, row + rows - _lines, rows);
+    const bool scrollToFit = moveCursor && scrolling && needScroll > 0;
+    if (scrollToFit) {
+        // Scroll one line at a time: each line must enter scrollback so
+        // placement rows and history line numbers stay in sync.
+        for (int i = 0; i < needScroll; ++i)
+            scrollUp(1);
+        if (!leaveText)
+            eraseBlock(qMax(0, _lines - needScroll), col, needScroll, cols);
     }
     if (moveCursor) {
-        if (rows - needScroll - 1 > 0)
-            cursorDown(rows - needScroll - 1);
+        // Kitty/iTerm leave the cursor on the last row of the placement (or
+        // the bottom row after scrolling the image into view), while Sixel
+        // with scrolling moves to the beginning of the following line.
+        const int finalRow = row - (scrollToFit ? needScroll : 0) + rows - 1;
+        _cuY = qBound(0, finalRow, _lines - 1);
         if (moveCursor == 2 || _cuX + cols >= _columns) {
             toStartOfLine();
             newLine();
@@ -1918,6 +1966,18 @@ TerminalGraphicsPlacement_t *Screen::getGraphicsPlacement(unsigned int i)
     if (i >= _graphicsPlacements.size())
         return nullptr;
     return _graphicsPlacements[i].get();
+}
+
+void Screen::scaleGraphicsPlacements(qreal factorX, qreal factorY)
+{
+    if (!_hasGraphics || factorX <= 0.0 || factorY <= 0.0)
+        return;
+    if (qFuzzyCompare(factorX, 1.0) && qFuzzyCompare(factorY, 1.0))
+        return;
+    for (auto &placement : _graphicsPlacements) {
+        placement->scaleX *= factorX;
+        placement->scaleY *= factorY;
+    }
 }
 
 void Screen::scrollPlacements(int n, qint64 minRow, qint64 maxRow)

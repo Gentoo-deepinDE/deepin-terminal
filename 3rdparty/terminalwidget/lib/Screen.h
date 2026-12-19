@@ -62,6 +62,8 @@ struct TerminalGraphicsPlacement_t {
     int cols = 0;
     int rows = 0;
     qreal opacity = 1.0;
+    qreal scaleX = 1.0;
+    qreal scaleY = 1.0;
     bool scrolling = true;
     enum source { Sixel, iTerm, Kitty } source = Sixel;
 };
@@ -633,6 +635,7 @@ public:
                       int X = 0,
                       int Y = 0);
     TerminalGraphicsPlacement_t *getGraphicsPlacement(unsigned int i);
+    void scaleGraphicsPlacements(qreal factorX, qreal factorY);
     void delPlacements(int del = 'a', qint64 id = 0, qint64 pid = -1, int x = 0, int y = 0, int z = 0);
     bool hasGraphics() const
     {

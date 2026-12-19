@@ -33,3 +33,8 @@ Merged patches:
   scrollback-anchored placements during column reflow/reflow-on-scrollbar
   so earlier images (for example the first image printed during shell
   startup) are not dropped.
+- `05-terminal-graphics-clip-and-zoom.patch` — keep placement history
+  anchors mapped through scrollback reflow, preserve one history line per
+  row when a placement scrolls the screen, clip drawings to their
+  placement cell rectangle and the terminal grid, and scale placements
+  with terminal font size changes (including Ctrl+wheel zoom).

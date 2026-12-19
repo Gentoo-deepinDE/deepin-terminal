@@ -64,6 +64,10 @@ public:
     // modify history
     virtual void removeCells() = 0;
     virtual int reflowLines(int columns) = 0;
+    int maxReflowLines() const
+    {
+        return MAX_REFLOW_LINES;
+    }
     //
     // FIXME:  Passing around constant references to HistoryType instances
     // is very unsafe, because those references will no longer
