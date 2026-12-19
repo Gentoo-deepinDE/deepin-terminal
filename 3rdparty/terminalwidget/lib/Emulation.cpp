@@ -155,6 +155,8 @@ void Emulation::setScreen(int n)
     Screen *old = _currentScreen;
     _currentScreen = _screen[n & 1];
     if (_currentScreen != old) {
+        if (old && old->currentTerminalDisplay())
+            _currentScreen->setCurrentTerminalDisplay(old->currentTerminalDisplay());
         // tell all windows onto this emulation to switch to the newly active screen
         for (ScreenWindow *window : qAsConst(_windows))
             window->setScreen(_currentScreen);

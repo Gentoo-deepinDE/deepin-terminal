@@ -569,6 +569,8 @@ private slots:
     void monitorTimerDone();
 
     void onViewSizeChange(int height, int width);
+
+    void onFontMetricChange(int height, int width);
     void onEmulationSizeChange(QSize);
 
     void activityStateSet(int);

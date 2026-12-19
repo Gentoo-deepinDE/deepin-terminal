@@ -15,3 +15,13 @@ The patches maintained in `dde-overlay` are already merged here, and the tree
 contains no `debian/` directory.  Debian packaging lives in
 `ubuntu-dde/packages/deepin-terminal/debian/`.  When the upstream project shipped
 its own README it is preserved as `README.upstream.md`; localized upstream README files are preserved as `README.upstream.<locale>.md`.
+
+Merged patches:
+
+- `01-no-chardet.patch` — make libchardet optional so the vendored
+  `terminalwidget` builds against Qt 6 without `libchardet-dev`.
+- `02-terminal-graphics-protocols.patch` — Kitty graphics protocol
+  (APC `G`: stream/file transmission, chunking, placement, z-order,
+  deletion and queries) and Sixel (DCS `q`) image display in
+  `3rdparty/terminalwidget`, with DA `?62;1;4c`, CSI 14t/16t/18t
+  replies and PTY pixel-size (`ws_xpixel`/`ws_ypixel`) reporting.

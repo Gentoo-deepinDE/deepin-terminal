@@ -236,6 +236,8 @@ void Session::addView(TerminalDisplay * widget)
     //connect view signals and slots
     QObject::connect( widget ,SIGNAL(changedContentSizeSignal(int,int)),this,
                       SLOT(onViewSizeChange(int,int)));
+    QObject::connect( widget ,SIGNAL(changedFontMetricSignal(int,int)),this,
+                      SLOT(onFontMetricChange(int,int)));
 
     QObject::connect( widget ,SIGNAL(destroyed(QObject *)) , this ,
                       SLOT(viewDestroyed(QObject *)) );
@@ -602,6 +604,10 @@ void Session::onViewSizeChange(int height, int width)
 {
     updateTerminalSize(height, width);
 }
+void Session::onFontMetricChange(int, int)
+{
+    updateTerminalSize(0, 0);
+}
 void Session::onEmulationSizeChange(QSize size)
 {
     setSize(size);
@@ -613,6 +619,8 @@ void Session::updateTerminalSize(int height, int width)
 
     int minLines = -1;
     int minColumns = -1;
+    int cellWidth = 0;
+    int cellHeight = 0;
 
     // minimum number of lines and columns that views require for
     // their size to be taken into consideration ( to avoid problems
@@ -627,15 +635,25 @@ void Session::updateTerminalSize(int height, int width)
         if ( view->isHidden() == false &&
                 view->lines() >= VIEW_LINES_THRESHOLD &&
                 view->columns() >= VIEW_COLUMNS_THRESHOLD ) {
-            minLines = (minLines == -1) ? view->lines() : qMin( minLines , view->lines() );
-            minColumns = (minColumns == -1) ? view->columns() : qMin( minColumns , view->columns() );
+            if (minLines == -1 || view->lines() < minLines) {
+                minLines = view->lines();
+                if (view->fontHeight() > 0)
+                    cellHeight = view->fontHeight();
+            }
+            if (minColumns == -1 || view->columns() < minColumns) {
+                minColumns = view->columns();
+                if (view->fontWidth() > 0)
+                    cellWidth = view->fontWidth();
+            }
         }
     }
 
     // backend emulation must have a _terminal of at least 1 column x 1 line in size
     if ( minLines > 0 && minColumns > 0 ) {
         _emulation->setImageSize( minLines , minColumns );
-        _shellProcess->setWindowSize( minLines , minColumns );
+        const int pixelHeight = cellHeight > 0 ? cellHeight * minLines : 0;
+        const int pixelWidth = cellWidth > 0 ? cellWidth * minColumns : 0;
+        _shellProcess->setWindowSize( minLines , minColumns, pixelWidth, pixelHeight );
     }
 
 

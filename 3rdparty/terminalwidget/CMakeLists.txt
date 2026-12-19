@@ -12,11 +12,7 @@ include(CMakePackageConfigHelpers)
 include(CheckFunctionExists)
 include(CheckIncludeFile)
 link_libraries(uchardet)
-link_libraries(chardet)
 
-pkg_check_modules(chardet REQUIRED chardet)
-include_directories(${chardet_INCLUDE_DIRS})
-link_directories(${chardet_LIBRARY_DIRS})
 
 option(UPDATE_TRANSLATIONS "Update source translation translations/*.ts files" OFF)
 option(BUILD_EXAMPLE "Build example application. Default OFF." OFF)
@@ -230,7 +226,6 @@ target_link_libraries(${TERMINALWIDGET_LIBRARY_NAME}
     ICU::uc
     -lm
     uchardet
-    chardet
     )
 if (USE_TEST)
     #仅在单元测试模式下设置fvisibility为default

@@ -52,13 +52,17 @@
 
 using namespace Konsole;
 
-void Pty::setWindowSize(int lines, int cols)
+void Pty::setWindowSize(int lines, int cols, int pixelWidth, int pixelHeight)
 {
     _windowColumns = cols;
     _windowLines = lines;
+    if (pixelWidth >= 0)
+        _windowPixelColumns = pixelWidth;
+    if (pixelHeight >= 0)
+        _windowPixelLines = pixelHeight;
 
     if (pty()->masterFd() >= 0)
-        pty()->setWinSize(lines, cols);
+        pty()->setWinSize(lines, cols, _windowPixelColumns, _windowPixelLines);
 }
 QSize Pty::windowSize() const
 {
@@ -209,7 +213,7 @@ int Pty::start(const QString &program,
     if (!pty()->tcSetAttr(&ttmode))
         qWarning() << "Unable to set terminal attributes.";
 
-    pty()->setWinSize(_windowLines, _windowColumns);
+    pty()->setWinSize(_windowLines, _windowColumns, _windowPixelColumns, _windowPixelLines);
 
     KProcess::start();
 
@@ -289,6 +293,8 @@ void Pty::init()
 
     _windowColumns = 0;
     _windowLines = 0;
+    _windowPixelColumns = 0;
+    _windowPixelLines = 0;
     _eraseChar = 0;
     _xonXoff = true;
     _utf8 = true;

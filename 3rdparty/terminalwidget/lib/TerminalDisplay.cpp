@@ -163,6 +163,7 @@ void TerminalDisplay::setScreenWindow(ScreenWindow* window)
         window->setWindowLines(_lines);
         window->screen()->setSessionId(_sessionId);
         window->screen()->setReflowLines(true);
+        window->screen()->setCurrentTerminalDisplay(this);
     }
 }
 
@@ -1133,6 +1134,9 @@ void TerminalDisplay::updateImage()
   if ( !_screenWindow )
       return;
 
+  if (_screenWindow->screen())
+      _screenWindow->screen()->setCurrentTerminalDisplay(this);
+
   // optimization - scroll the existing image where possible and
   // avoid expensive text drawing for parts of the image that
   // can simply be moved up or down
@@ -1705,8 +1709,48 @@ static uint baseCodePoint(const Character &ch) {
     }
 }
 
+void TerminalDisplay::drawGraphics(QPainter &paint, const QRect &rect, bool aboveText)
+{
+    if (!_screenWindow)
+        return;
+    Screen *screen = _screenWindow->screen();
+    if (!screen || !screen->hasGraphics())
+        return;
+    if (_fontWidth <= 0 || _fontHeight <= 0)
+        return;
+
+    const int leftPadding = contentsRect().left() * 2;
+    const int topPadding = contentsRect().top() * 2;
+    const int scrollDelta = _fontHeight * (_screenWindow->currentLine() - screen->getHistLines());
+    const QRect clipRect = imageToWidget(rect).adjusted(-2, -2, 2, 2);
+
+    paint.save();
+    paint.setClipRect(clipRect);
+    const qreal savedOpacity = paint.opacity();
+    for (unsigned int i = 0;; ++i) {
+        TerminalGraphicsPlacement_t *p = screen->getGraphicsPlacement(i);
+        if (!p)
+            break;
+        if (aboveText ? (p->z < 0) : (p->z >= 0))
+            continue;
+        if (p->pixmap.isNull())
+            continue;
+        const int x = leftPadding + p->col * _fontWidth + p->X;
+        const int y = topPadding + p->row * _fontHeight - scrollDelta + p->Y;
+        const QRectF dst(x, y, p->pixmap.width(), p->pixmap.height());
+        if (!dst.intersects(clipRect))
+            continue;
+        paint.setOpacity(savedOpacity * p->opacity);
+        paint.drawPixmap(dst, p->pixmap, QRectF(0, 0, p->pixmap.width(), p->pixmap.height()));
+    }
+    paint.setOpacity(savedOpacity);
+    paint.restore();
+}
+
 void TerminalDisplay::drawContents(QPainter &paint, const QRect &rect)
 {
+    drawGraphics(paint, rect, false);
+
     const int numberOfColumns = _usedColumns;
     QVector<uint> univec;
     univec.reserve(numberOfColumns);
@@ -1915,6 +1959,8 @@ void TerminalDisplay::drawContents(QPainter &paint, const QRect &rect)
             x += len - 1;
         }
     }
+
+    drawGraphics(paint, rect, true);
 }
 
 void TerminalDisplay::blinkEvent()

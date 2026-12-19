@@ -29,6 +29,8 @@
 #include <unistd.h>
 #include <cstring>
 #include <cctype>
+#include <algorithm>
+#include <memory>
 
 // Qt
 #include <QTextStream>
@@ -802,6 +804,23 @@ void Screen::displayCharacter(uint c)
     // check if selection is still valid.
     checkSelection(_lastPos, _lastPos);
 
+    // Text written over a Sixel/iTerm placement erases it; Kitty placements
+    // have their own delete semantics.
+    if (_hasGraphics) {
+        auto i = _graphicsPlacements.begin();
+        while (i != _graphicsPlacements.end()) {
+            TerminalGraphicsPlacement_t *p = i->get();
+            if (p->source != TerminalGraphicsPlacement_t::Kitty
+                && _cuY >= p->row && _cuY < p->row + p->rows
+                && _cuX >= p->col && _cuX < p->col + p->cols) {
+                i = _graphicsPlacements.erase(i);
+            } else {
+                ++i;
+            }
+        }
+        _hasGraphics = !_graphicsPlacements.empty();
+    }
+
     Character& currentChar = _screenLines[_cuY][_cuX];
 
     currentChar.character = c;
@@ -904,6 +923,9 @@ void Screen::scrollUp(int from, int n)
     _scrolledLines -= n;
     _lastScrolledRegion = QRect(0, _topMargin, _columns - 1,(_bottomMargin - _topMargin));
 
+    if (_hasGraphics)
+        scrollPlacements(n);
+
     //FIXME: make sure `topMargin', `bottomMargin', `from', `n' is in bounds.
     moveImage(loc(0, from), loc(0,from + n), loc(_columns, _bottomMargin));
     clearImage(loc(0, _bottomMargin - n + 1), loc(_columns - 1, _bottomMargin), ' ');
@@ -926,6 +948,8 @@ void Screen::scrollDown(int from, int n)
         return;
     if (from + n > _bottomMargin)
         n = _bottomMargin - from;
+    if (_hasGraphics)
+        scrollPlacements(-n);
     moveImage(loc(0,from+n),loc(0,from),loc(_columns - 1,_bottomMargin - n));
     clearImage(loc(0,from),loc(_columns - 1,from+n-1),' ');
 }
@@ -1023,6 +1047,23 @@ void Screen::clearImage(int loca, int loce, char c, bool resetLineRendition)
         if (resetLineRendition && startCol == 0 && endCol == _columns - 1) {
                 _lineProperties[y] &= ~(LINE_DOUBLEWIDTH | LINE_DOUBLEHEIGHT_TOP | LINE_DOUBLEHEIGHT_BOTTOM);
         }
+    }
+
+    if (_hasGraphics) {
+        const int startCol = loca % _columns;
+        auto i = _graphicsPlacements.begin();
+        while (i != _graphicsPlacements.end()) {
+            TerminalGraphicsPlacement_t *p = i->get();
+            if (p->source != TerminalGraphicsPlacement_t::Kitty
+                && p->row <= bottomLine && p->row + p->rows > topLine
+                && p->col < _columns && p->col + p->cols > 0
+                && (p->row > topLine || p->col + p->cols > startCol)) {
+                i = _graphicsPlacements.erase(i);
+            } else {
+                ++i;
+            }
+        }
+        _hasGraphics = !_graphicsPlacements.empty();
     }
 }
 
@@ -1687,3 +1728,218 @@ EscapeSequenceUrlExtractor * Screen::urlExtractor() const
     return _escapeSequenceUrlExtractor;
 }
 
+
+
+/* ------------------------------------------------------------------------- */
+/*                           Graphics placements                             */
+/* ------------------------------------------------------------------------- */
+
+void Screen::eraseBlock(int y, int x, int height, int width)
+{
+    if (x < 0) {
+        width += x;
+        x = 0;
+    }
+    if (y < 0) {
+        height += y;
+        y = 0;
+    }
+    const int endCol = qMin(_columns, x + width) - 1;
+    const int endRow = qMin(_lines, y + height) - 1;
+    if (x > endCol || y > endRow)
+        return;
+
+    const Character chr(' ',
+                        CharacterColor(COLOR_SPACE_DEFAULT, DEFAULT_FORE_COLOR),
+                        CharacterColor(COLOR_SPACE_DEFAULT, DEFAULT_BACK_COLOR),
+                        DEFAULT_RENDITION);
+    for (int row = y; row <= endRow; ++row) {
+        if (row < 0 || row >= _screenLines.size())
+            continue;
+        QVector<Character> &line = _screenLines[row];
+        if (line.size() < endCol + 1)
+            line.resize(endCol + 1);
+        std::fill(line.begin() + x, line.begin() + endCol + 1, chr);
+    }
+}
+
+void Screen::addPlacement(QPixmap pixmap,
+                          int &rows,
+                          int &cols,
+                          int row,
+                          int col,
+                          enum TerminalGraphicsPlacement_t::source source,
+                          bool scrolling,
+                          int moveCursor,
+                          bool leaveText,
+                          int z,
+                          int id,
+                          int pid,
+                          qreal opacity,
+                          int X,
+                          int Y)
+{
+    if (pixmap.isNull())
+        return;
+
+    int cellWidth = 8;
+    int cellHeight = 16;
+    if (TerminalDisplay *display = currentTerminalDisplay()) {
+        if (display->fontWidth() > 0)
+            cellWidth = display->fontWidth();
+        if (display->fontHeight() > 0)
+            cellHeight = display->fontHeight();
+    }
+
+    if (row == -1)
+        row = _cuY;
+    if (col == -1)
+        col = _cuX;
+    if (rows == -1)
+        rows = (pixmap.height() + cellHeight - 1) / cellHeight;
+    if (cols == -1)
+        cols = (pixmap.width() + cellWidth - 1) / cellWidth;
+
+    std::unique_ptr<TerminalGraphicsPlacement_t> p(new TerminalGraphicsPlacement_t);
+    p->pixmap = pixmap;
+    p->z = z;
+    p->row = row;
+    p->col = col;
+    p->rows = rows;
+    p->cols = cols;
+    p->id = id;
+    p->pid = pid > 0 ? pid : -1;
+    p->opacity = opacity;
+    p->scrolling = scrolling;
+    p->X = X;
+    p->Y = Y;
+    p->source = source;
+
+    if (!leaveText)
+        eraseBlock(row, col, rows, cols);
+    addPlacement(p);
+    int needScroll = qBound(0, row + rows - _lines, rows);
+    if (moveCursor && scrolling && needScroll > 0) {
+        while (needScroll > 0) {
+            scrollUp(qMin(needScroll, _lines));
+            if (!leaveText)
+                eraseBlock(qMax(0, _lines - needScroll - 1), col, needScroll + 1, cols);
+            needScroll -= _lines;
+        }
+    }
+    if (moveCursor) {
+        if (rows - needScroll - 1 > 0)
+            cursorDown(rows - needScroll - 1);
+        if (moveCursor == 2 || _cuX + cols >= _columns) {
+            toStartOfLine();
+            newLine();
+        } else {
+            cursorRight(cols);
+        }
+    }
+}
+
+void Screen::addPlacement(std::unique_ptr<TerminalGraphicsPlacement_t> &placement)
+{
+    auto i = _graphicsPlacements.begin();
+    if (placement->pid > 0 && placement->id >= 0) {
+        while (i != _graphicsPlacements.end()) {
+            TerminalGraphicsPlacement_t *p = i->get();
+            if (p->id == placement->id && p->pid == placement->pid) {
+                _graphicsPlacements.erase(i);
+                break;
+            }
+            ++i;
+        }
+    }
+
+    for (i = _graphicsPlacements.begin();
+         i != _graphicsPlacements.end() && placement->z >= i->get()->z; ++i)
+        ;
+    _graphicsPlacements.insert(i, std::move(placement));
+    _hasGraphics = true;
+}
+
+TerminalGraphicsPlacement_t *Screen::getGraphicsPlacement(unsigned int i)
+{
+    if (i >= _graphicsPlacements.size())
+        return nullptr;
+    return _graphicsPlacements[i].get();
+}
+
+void Screen::scrollPlacements(int n, qint64 below, qint64 above)
+{
+    const int histMaxLines = _history->getMaxLines();
+    auto i = _graphicsPlacements.begin();
+    while (i != _graphicsPlacements.end()) {
+        TerminalGraphicsPlacement_t *placement = i->get();
+        if ((placement->scrolling && below == INT64_MAX) || (placement->row > below && placement->row < above)) {
+            placement->row -= n;
+            if (placement->row + placement->rows < -histMaxLines) {
+                i = _graphicsPlacements.erase(i);
+            } else {
+                ++i;
+            }
+        } else {
+            ++i;
+        }
+    }
+    _hasGraphics = !_graphicsPlacements.empty();
+}
+
+void Screen::delPlacements(int del, qint64 id, qint64 pid, int x, int y, int z)
+{
+    auto i = _graphicsPlacements.begin();
+    while (i != _graphicsPlacements.end()) {
+        TerminalGraphicsPlacement_t *placement = i->get();
+        bool remove = false;
+        switch (del) {
+        case 1:
+            remove = true;
+            break;
+        case 'a':
+            remove = placement->row + placement->rows > 0;
+            break;
+        case 'i':
+            if (placement->id == id && (pid <= 0 || placement->pid == pid))
+                remove = true;
+            break;
+        case 'p':
+        case 'c':
+            if (placement->col <= x && x < placement->col + placement->cols
+                && placement->row <= y && y < placement->row + placement->rows)
+                remove = true;
+            break;
+        case 'q':
+            if (placement->col <= x && x < placement->col + placement->cols
+                && placement->row <= y && y < placement->row + placement->rows
+                && placement->z == z)
+                remove = true;
+            break;
+        case 'x':
+            if (placement->col <= x && x < placement->col + placement->cols)
+                remove = true;
+            break;
+        case 'y':
+            if (placement->row <= y && y < placement->row + placement->rows)
+                remove = true;
+            break;
+        case 'z':
+            if (placement->z == z)
+                remove = true;
+            break;
+        case 'r':
+            if (placement->id >= x && placement->id <= y)
+                remove = true;
+            break;
+        default:
+            break;
+        }
+        if (remove) {
+            i = _graphicsPlacements.erase(i);
+        } else {
+            ++i;
+        }
+    }
+    _hasGraphics = !_graphicsPlacements.empty();
+}

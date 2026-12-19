@@ -29,6 +29,11 @@
 #include <QBitArray>
 #include <QVarLengthArray>
 #include <QSet>
+#include <QPixmap>
+
+#include <climits>
+#include <memory>
+#include <vector>
 
 // Konsole
 #include "Character.h"
@@ -44,6 +49,22 @@
 
 namespace Konsole
 {
+
+struct TerminalGraphicsPlacement_t {
+    QPixmap pixmap;
+    qint64 id = -1;
+    qint64 pid = -1;
+    int z = -1000;
+    int X = 0;
+    int Y = 0;
+    int col = 0;
+    int row = 0;
+    int cols = 0;
+    int rows = 0;
+    qreal opacity = 1.0;
+    bool scrolling = true;
+    enum source { Sixel, iTerm, Kitty } source = Sixel;
+};
 
 class TerminalCharacterDecoder;
 class TerminalDisplay;
@@ -595,6 +616,29 @@ public:
         return _currentTerminalDisplay;
     }
 
+    /* Graphics support (Sixel, Kitty graphics protocol, iTerm2 inline images) */
+    void addPlacement(QPixmap pixmap,
+                      int &rows,
+                      int &cols,
+                      int row = -1,
+                      int col = -1,
+                      enum TerminalGraphicsPlacement_t::source source = TerminalGraphicsPlacement_t::Sixel,
+                      bool scrolling = true,
+                      int moveCursor = 1,
+                      bool leaveText = false,
+                      int z = -1000,
+                      int id = -1,
+                      int pid = -1,
+                      qreal opacity = 1.0,
+                      int X = 0,
+                      int Y = 0);
+    TerminalGraphicsPlacement_t *getGraphicsPlacement(unsigned int i);
+    void delPlacements(int del = 'a', qint64 id = 0, qint64 pid = -1, int x = 0, int y = 0, int z = 0);
+    bool hasGraphics() const
+    {
+        return _hasGraphics;
+    }
+
     QSet<uint> usedExtendedChars() const
     {
         QSet<uint> result;
@@ -651,6 +695,9 @@ private:
     //the parameters are specified as offsets from the start of the screen image.
     //the loc(x,y) macro can be used to generate these values from a column,line pair.
     void clearImage(int loca, int loce, char c, bool resetLineRendition = true);
+    void eraseBlock(int y, int x, int height, int width);
+    void addPlacement(std::unique_ptr<TerminalGraphicsPlacement_t> &placement);
+    void scrollPlacements(int n, qint64 below = INT64_MAX, qint64 above = INT64_MAX);
 
     //move screen image between 'sourceBegin' and 'sourceEnd' to 'dest'.
     //the parameters are specified as offsets from the start of the screen image.
@@ -784,6 +831,8 @@ private:
     // Vt102Emulation defined max argument value that can be passed to a Screen function
     const int MAX_SCREEN_ARGUMENT = 40960;
 
+    std::vector<std::unique_ptr<TerminalGraphicsPlacement_t>> _graphicsPlacements;
+    bool _hasGraphics = false;
 };
 
 }

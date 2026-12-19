@@ -46,6 +46,15 @@
 #include <QKeyEvent>
 // #include <QByteRef>
 #include <QDebug>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QPixmap>
+#include <QBuffer>
+#include <QVector>
+
+#include <algorithm>
+#include <cstring>
 
 // KDE
 //#include <kdebug.h>
@@ -54,6 +63,7 @@
 // Konsole
 #include "KeyboardTranslator.h"
 #include "Screen.h"
+#include "TerminalDisplay.h"
 
 
 using namespace Konsole;
@@ -83,6 +93,21 @@ void Vt102Emulation::clearEntireScreen()
 void Vt102Emulation::reset()
 {
   resetTokenizer();
+  _apcInProgress = false;
+  _apcEsc = false;
+  _apcBuffer.clear();
+  _dcsInProgress = false;
+  _dcsEsc = false;
+  _dcsIgnore = false;
+  _dcsSixel = false;
+  _dcsHeader.clear();
+  _sixelStarted = false;
+  _sixelImage = QImage();
+  _graphicsImages.clear();
+  _kittySavedKeys.clear();
+  _kittyImageData.clear();
+  _kittyImageId = 0;
+  _sixelScrolling = true;
   resetModes();
   resetCharset(0);
   _screen[0]->reset();
@@ -289,6 +314,15 @@ void Vt102Emulation::initTokenizer()
 // process an incoming unicode character
 void Vt102Emulation::receiveChar(wchar_t cc)
 {
+  if (_apcInProgress) {
+      handleApcChar(cc);
+      return;
+  }
+  if (_dcsInProgress) {
+      handleDcsChar(cc);
+      return;
+  }
+
   if (cc == DEL)
     return; //VT100: ignore.
 
@@ -329,6 +363,26 @@ void Vt102Emulation::receiveChar(wchar_t cc)
         return;
     }
   }
+  // DCS (Sixel) and APC (Kitty graphics) strings start after an ESC.
+  if (tokenBufferPos == 1 && tokenBuffer[0] == ESC) {
+      if (cc == 'P') {
+          _dcsInProgress = true;
+          _dcsEsc = false;
+          _dcsIgnore = false;
+          _dcsSixel = false;
+          _dcsHeader.clear();
+          resetTokenizer();
+          return;
+      }
+      if (cc == '_') {
+          _apcInProgress = true;
+          _apcEsc = false;
+          _apcBuffer.clear();
+          resetTokenizer();
+          return;
+      }
+  }
+
   // advance the state
   addToCurrentToken(cc);
 
@@ -371,6 +425,21 @@ void Vt102Emulation::receiveChar(wchar_t cc)
     if (lec(3,1,'#')) { processToken( TY_ESC_DE(s[2]), 0, 0);           resetTokenizer(); return; }
     if (eps(    CPN)) { processToken( TY_CSI_PN(cc), argv[0],argv[1]);  resetTokenizer(); return; }
     if (esp(       )) { return; }
+
+    // Absorb CSI intermediate bytes (e.g. DECSACE: CSI Ps * x) so that the
+    // final byte is not mistaken for a final character of a parameter-only CSI
+    // sequence (which would leak the real final byte as printable text).
+    if (p >= 3 && s[0] == ESC && s[1] == '[') {
+        if (cc >= 0x20 && cc <= 0x2f)
+            return;
+        for (int i = 2; i < p - 1; ++i) {
+            if (s[i] == '*') {
+                resetTokenizer();
+                return;
+            }
+        }
+    }
+
     // DECRQM: CSI Pd $ p — absorb '$' intermediate byte and dispatch on 'p'
     // WARNING: This absorbs '$' for all CSI sequences, not just DECRQM.
     // Other CSI sequences using '$' as final byte (e.g., DECCRA, DECSERA)
@@ -604,6 +673,15 @@ void Vt102Emulation::processToken(int token, wchar_t p, int q)
                                emit imageResizeRequest(QSize(q, p));
                                break;
 
+// report text area size in pixels: \e[14t -> \e[4;<height>;<width>t
+    case TY_CSI_PS('t',  14) : reportPixelSize(); break;
+
+// report cell size in pixels: \e[16t -> \e[6;<height>;<width>t
+    case TY_CSI_PS('t',  16) : reportCellSize(); break;
+
+// report text area size in characters: \e[18t -> \e[8;<lines>;<columns>t
+    case TY_CSI_PS('t',  18) : reportSize(); break;
+
 // change tab text color : \e[28;<color>t  color: 0-16,777,215
     case TY_CSI_PS('t',   28) : emit changeTabTextColorRequest      ( p        );          break;
 
@@ -759,6 +837,9 @@ void Vt102Emulation::processToken(int token, wchar_t p, int q)
 
     case TY_CSI_PR('h',   7) : _currentScreen->    setMode      (MODE_Wrap     ); break; //VT100
     case TY_CSI_PR('l',   7) : _currentScreen->  resetMode      (MODE_Wrap     ); break; //VT100
+
+    case TY_CSI_PR('h',  80) : _sixelScrolling = false; break; // DECSDM: Sixel scrolling disabled
+    case TY_CSI_PR('l',  80) : _sixelScrolling = true;  break; // DECSDM: Sixel scrolling enabled
     case TY_CSI_PR('s',   7) : _currentScreen->   saveMode      (MODE_Wrap     ); break; //FIXME
     case TY_CSI_PR('r',   7) : _currentScreen->restoreMode      (MODE_Wrap     ); break; //FIXME
 
@@ -799,6 +880,13 @@ void Vt102Emulation::processToken(int token, wchar_t p, int q)
     case TY_CSI_PR('l',  67) : /* IGNORED: DECBKM                   */ break; //XTERM
     case TY_CSI_PR('s',  67) : /* IGNORED: DECBKM                   */ break; //XTERM
     case TY_CSI_PR('r',  67) : /* IGNORED: DECBKM                   */ break; //XTERM
+
+    // XTSAVE / XTRESTORE private modes without parameters (used by kitty)
+    case TY_CSI_PR('s',   0) : /* IGNORED: XTSAVE                   */ break; //XTERM
+    case TY_CSI_PR('r',   0) : /* IGNORED: XTRESTORE                */ break; //XTERM
+
+    // xterm modifyOtherKeys (ignored)
+    case TY_CSI_PG('m'      ) : /* IGNORED: modifyOtherKeys          */ break; //XTERM
 
     // XTerm defines the following modes:
     // SET_VT200_MOUSE             1000
@@ -969,6 +1057,43 @@ void Vt102Emulation::reportCursorPosition()
   sendString(tmp);
 }
 
+namespace {
+void getCellSize(Screen *screen, int &cellWidth, int &cellHeight);
+}
+
+void Vt102Emulation::reportPixelSize()
+{
+  int cellHeight = 16;
+  int cellWidth = 8;
+  getCellSize(_currentScreen, cellWidth, cellHeight);
+  char tmp[40];
+  const int r = snprintf(tmp, sizeof(tmp), "\033[4;%d;%dt",
+                         cellHeight * _currentScreen->getLines(),
+                         cellWidth * _currentScreen->getColumns());
+  if (r > 0)
+    sendString(tmp, qMin(r, static_cast<int>(sizeof(tmp) - 1)));
+}
+
+void Vt102Emulation::reportCellSize()
+{
+  int cellHeight = 16;
+  int cellWidth = 8;
+  getCellSize(_currentScreen, cellWidth, cellHeight);
+  char tmp[40];
+  const int r = snprintf(tmp, sizeof(tmp), "\033[6;%d;%dt", cellHeight, cellWidth);
+  if (r > 0)
+    sendString(tmp, qMin(r, static_cast<int>(sizeof(tmp) - 1)));
+}
+
+void Vt102Emulation::reportSize()
+{
+  char tmp[40];
+  const int r = snprintf(tmp, sizeof(tmp), "\033[8;%d;%dt",
+                         _currentScreen->getLines(), _currentScreen->getColumns());
+  if (r > 0)
+    sendString(tmp, qMin(r, static_cast<int>(sizeof(tmp) - 1)));
+}
+
 void Vt102Emulation::reportTerminalType()
 {
   // Primary device attribute response (Request was: ^[[0c or ^[[c (from TT321 Users Guide))
@@ -977,7 +1102,7 @@ void Vt102Emulation::reportTerminalType()
   // VT101:  ^[[?1;0c
   // VT102:  ^[[?6v
   if (getMode(MODE_Ansi))
-    sendString("\033[?1;2c"); // I'm a VT100
+    sendString("\033[?62;1;4c"); // VT2xx with 132 columns and Sixel graphics
   else
     sendString("\033/Z"); // I'm a VT52
 }
@@ -1528,6 +1653,7 @@ void Vt102Emulation::setMode(int m)
     break;
 
     case MODE_AppScreen : _screen[1]->clearSelection();
+                          _screen[1]->delPlacements(1);
                           setScreen(1);
     break;
   }
@@ -1612,3 +1738,781 @@ void Vt102Emulation::reportDecodingError()
 
 //#include "Vt102Emulation.moc"
 
+
+
+// ---------------------------------------------------------------------------
+// Graphics protocol support: Kitty graphics (APC G) and Sixel (DCS q)
+// ---------------------------------------------------------------------------
+
+namespace {
+QVector<int> parseSixelParams(const QByteArray &buf)
+{
+    QVector<int> values;
+    int current = 0;
+    bool have = false;
+    for (int i = 0; i < buf.size(); ++i) {
+        const char c = buf.at(i);
+        if (c >= '0' && c <= '9') {
+            if (current < 100000000)
+                current = current * 10 + (c - '0');
+            have = true;
+        } else if (c == ';') {
+            values.append(have ? current : 0);
+            current = 0;
+            have = false;
+        }
+    }
+    if (have || !buf.isEmpty())
+        values.append(have ? current : 0);
+    return values;
+}
+
+void getCellSize(Screen *screen, int &cellWidth, int &cellHeight)
+{
+    cellWidth = 8;
+    cellHeight = 16;
+    if (!screen)
+        return;
+    if (TerminalDisplay *display = screen->currentTerminalDisplay()) {
+        if (display->fontWidth() > 0)
+            cellWidth = display->fontWidth();
+        if (display->fontHeight() > 0)
+            cellHeight = display->fontHeight();
+    }
+}
+}
+
+void Vt102Emulation::sendGraphicsReply(const QString &params, const QString &error)
+{
+    QByteArray reply = "\033_G";
+    reply += params.toLatin1();
+    reply += ';';
+    reply += error.isEmpty() ? QByteArray("OK") : error.toLatin1();
+    reply += "\033\\";
+    sendString(reply.constData(), reply.size());
+}
+
+int Vt102Emulation::getFreeGraphicsImageId()
+{
+    int id = 1;
+    while (_graphicsImages.contains(id))
+        ++id;
+    return id;
+}
+
+void Vt102Emulation::handleApcChar(wchar_t cc)
+{
+    if (_apcEsc) {
+        _apcEsc = false;
+        if (cc == '\\') {
+            finishApc();
+            return;
+        }
+        if (_apcBuffer.size() > 64 * 1024 * 1024) {
+            abortApc();
+            return;
+        }
+        _apcBuffer.append(char(27));
+    }
+    if (cc == 27) {
+        _apcEsc = true;
+        return;
+    }
+    if (cc == 0x9c) {
+        finishApc();
+        return;
+    }
+    if (cc == 0x18 || cc == 0x1a) {
+        abortApc();
+        return;
+    }
+    if (cc >= 0x20 && cc <= 0x7e) {
+        if (_apcBuffer.size() > 64 * 1024 * 1024) {
+            abortApc();
+            return;
+        }
+        _apcBuffer.append(char(cc));
+    }
+}
+
+void Vt102Emulation::finishApc()
+{
+    _apcInProgress = false;
+    _apcEsc = false;
+    const QByteArray payload = _apcBuffer;
+    _apcBuffer.clear();
+    resetTokenizer();
+    if (payload.startsWith('G'))
+        processGraphicsToken(payload.mid(1));
+}
+
+void Vt102Emulation::abortApc()
+{
+    _apcInProgress = false;
+    _apcEsc = false;
+    _apcBuffer.clear();
+    resetTokenizer();
+}
+
+void Vt102Emulation::handleDcsChar(wchar_t cc)
+{
+    if (_dcsEsc) {
+        _dcsEsc = false;
+        if (cc == '\\') {
+            finishDcs();
+            return;
+        }
+        _dcsIgnore = true;
+        return;
+    }
+    if (cc == 27) {
+        _dcsEsc = true;
+        return;
+    }
+    if (cc == 0x9c) {
+        finishDcs();
+        return;
+    }
+    if (cc == 0x18 || cc == 0x1a) {
+        abortDcs();
+        return;
+    }
+    if (_dcsIgnore)
+        return;
+    if (!_dcsSixel) {
+        if (cc == 'q') {
+            _dcsSixel = true;
+            return;
+        }
+        if (cc >= 0x20 && cc <= 0x3f && _dcsHeader.size() < 64) {
+            _dcsHeader.append(char(cc));
+            return;
+        }
+        _dcsIgnore = true;
+        return;
+    }
+    if (cc >= 0 && cc <= 0xff)
+        processSixelByte(static_cast<uint8_t>(cc));
+}
+
+void Vt102Emulation::finishDcs()
+{
+    if (_dcsSixel)
+        sixelFinish();
+    _dcsInProgress = false;
+    _dcsEsc = false;
+    _dcsIgnore = false;
+    _dcsSixel = false;
+    _dcsHeader.clear();
+    resetTokenizer();
+}
+
+void Vt102Emulation::abortDcs()
+{
+    if (_dcsSixel)
+        sixelAbort();
+    _dcsInProgress = false;
+    _dcsEsc = false;
+    _dcsIgnore = false;
+    _dcsSixel = false;
+    _dcsHeader.clear();
+    resetTokenizer();
+}
+
+void Vt102Emulation::sixelBegin(int width, int height)
+{
+    if (width <= 0 || height <= 0)
+        return;
+    width = qMin(width, MAX_IMAGE_DIM);
+    height = qMin(height, MAX_IMAGE_DIM);
+    _sixelActualSize = QSize(width, height);
+    const int charactersHeight = height / 6 + 1;
+    _sixelImage = QImage(width, charactersHeight * 6 + 1, QImage::Format_Indexed8);
+    if (_sixelImage.isNull()) {
+        _sixelStarted = false;
+        return;
+    }
+    _sixelImage.setColorCount(MAX_SIXEL_COLORS);
+    for (int i = 0; i < MAX_SIXEL_COLORS; ++i)
+        _sixelImage.setColor(i, qRgba(0, 0, 0, 0));
+    _sixelImage.fill(0);
+
+    static const char *initialColors[16] = {
+        "#000000", "#3333CC", "#CC2323", "#33CC33", "#CC33CC", "#33CCCC",
+        "#CCCC33", "#777777", "#444444", "#565699", "#994444", "#569956",
+        "#995699", "#569999", "#999956", "#CCCCCC"
+    };
+    for (int i = 0; i < 16; ++i)
+        _sixelImage.setColor(i, QColor(initialColors[i]).rgba());
+    _sixelImage.setColor(0, qRgba(0, 0, 0, 0));
+
+    _sixelCurrentColor = 3;
+    _sixelCurrentX = 0;
+    _sixelVerticalPosition = 0;
+    _sixelPrefix = 0;
+    _sixelParams.clear();
+    _sixelHasPixels = false;
+    _sixelStarted = true;
+}
+
+void Vt102Emulation::sixelAbort()
+{
+    _sixelStarted = false;
+    _sixelHasPixels = false;
+    _sixelImage = QImage();
+    _sixelPrefix = 0;
+    _sixelParams.clear();
+}
+
+void Vt102Emulation::sixelFinish()
+{
+    if (!_sixelStarted) {
+        _sixelImage = QImage();
+        return;
+    }
+    _sixelStarted = false;
+    _sixelPrefix = 0;
+    _sixelParams.clear();
+    const int w = qMin(_sixelActualSize.width(), _sixelImage.width());
+    const int h = qMin(_sixelActualSize.height(), _sixelImage.height());
+    if (w <= 0 || h <= 0 || _sixelImage.isNull()) {
+        _sixelImage = QImage();
+        return;
+    }
+    QImage cropped = _sixelImage.copy(0, 0, w, h);
+    _sixelImage = QImage();
+    if (cropped.isNull())
+        return;
+    QPixmap pixmap = QPixmap::fromImage(cropped.convertToFormat(QImage::Format_ARGB32));
+    if (pixmap.isNull())
+        return;
+    if (_sixelAspect.first != _sixelAspect.second && _sixelAspect.second > 0) {
+        const int scaledHeight = qMax(1, pixmap.height() * _sixelAspect.first / _sixelAspect.second);
+        pixmap = pixmap.scaled(pixmap.width(), scaledHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    const int col = _sixelScrolling ? _currentScreen->getCursorX() : 0;
+    const int row = _sixelScrolling ? _currentScreen->getCursorY() : 0;
+    int rows = -1, cols = -1;
+    _currentScreen->addPlacement(pixmap, rows, cols, row, col,
+                                 TerminalGraphicsPlacement_t::Sixel,
+                                 _sixelScrolling,
+                                 _sixelScrolling ? 2 : 0,
+                                 false,
+                                 -1000);
+}
+
+void Vt102Emulation::sixelSetColorRGB(int index, int red, int green, int blue)
+{
+    if (index < 0 || index >= MAX_SIXEL_COLORS || _sixelImage.isNull())
+        return;
+    red = qBound(0, red, 100) * 255 / 100;
+    green = qBound(0, green, 100) * 255 / 100;
+    blue = qBound(0, blue, 100) * 255 / 100;
+    _sixelImage.setColor(index, qRgba(red, green, blue, 255));
+    _sixelCurrentColor = index;
+}
+
+void Vt102Emulation::sixelSetColorHSL(int index, int hue, int saturation, int value)
+{
+    if (index < 0 || index >= MAX_SIXEL_COLORS || _sixelImage.isNull())
+        return;
+    hue = qBound(0, hue, 360);
+    saturation = qBound(0, saturation, 100);
+    value = qBound(0, value, 100);
+    hue = (hue + 240) % 360;
+    saturation = saturation * 255 / 100;
+    value = value * 255 / 100;
+    _sixelImage.setColor(index, QColor::fromHsl(hue, saturation, value).rgb());
+    _sixelCurrentColor = index;
+}
+
+void Vt102Emulation::sixelAddChar(uint8_t character, int repeat)
+{
+    if (!_sixelStarted || _sixelImage.isNull())
+        return;
+    _sixelHasPixels = true;
+
+    switch (character) {
+    case '\r':
+        _sixelCurrentX = 0;
+        return;
+    case '\n':
+        ++_sixelVerticalPosition;
+        return;
+    default:
+        break;
+    }
+    character -= '?';
+    const int top = _sixelVerticalPosition * 6;
+    const int bottom = (_sixelVerticalPosition + 1) * 6;
+    if (bottom > MAX_IMAGE_DIM)
+        return;
+    if (_sixelCurrentX >= MAX_IMAGE_DIM)
+        return;
+    repeat = qBound(1, repeat, MAX_IMAGE_DIM - _sixelCurrentX);
+
+    if (bottom > _sixelImage.height() || _sixelCurrentX + repeat > _sixelImage.width()) {
+        const int newWidth = qMin(MAX_IMAGE_DIM, qMax(_sixelCurrentX + repeat, _sixelImage.width() + 255));
+        int newHeight = qMin(MAX_IMAGE_DIM, qMax(bottom, _sixelImage.height() + 255));
+        newHeight = ((newHeight + 5) / 6) * 6 + 1;
+        newHeight = qMin(newHeight, MAX_IMAGE_DIM);
+        if (newWidth != _sixelImage.width() || newHeight != _sixelImage.height()) {
+            _sixelImage = _sixelImage.copy(0, 0, newWidth, newHeight);
+        }
+        if (_sixelImage.isNull()) {
+            _sixelStarted = false;
+            return;
+        }
+    }
+
+    const ptrdiff_t bpl = _sixelImage.bytesPerLine();
+    uchar *data = _sixelImage.bits() + top * bpl + _sixelCurrentX;
+
+    if (repeat == 1) {
+        if (character & (1 << 0)) data[0 * bpl] = _sixelCurrentColor;
+        if (character & (1 << 1)) data[1 * bpl] = _sixelCurrentColor;
+        if (character & (1 << 2)) data[2 * bpl] = _sixelCurrentColor;
+        if (character & (1 << 3)) data[3 * bpl] = _sixelCurrentColor;
+        if (character & (1 << 4)) data[4 * bpl] = _sixelCurrentColor;
+        if (character & (1 << 5)) data[5 * bpl] = _sixelCurrentColor;
+        ++_sixelCurrentX;
+    } else {
+        if (character & (1 << 0)) memset(&data[0 * bpl], _sixelCurrentColor, repeat);
+        if (character & (1 << 1)) memset(&data[1 * bpl], _sixelCurrentColor, repeat);
+        if (character & (1 << 2)) memset(&data[2 * bpl], _sixelCurrentColor, repeat);
+        if (character & (1 << 3)) memset(&data[3 * bpl], _sixelCurrentColor, repeat);
+        if (character & (1 << 4)) memset(&data[4 * bpl], _sixelCurrentColor, repeat);
+        if (character & (1 << 5)) memset(&data[5 * bpl], _sixelCurrentColor, repeat);
+        _sixelCurrentX += repeat;
+    }
+    if (_sixelCurrentX > _sixelActualSize.width())
+        _sixelActualSize.setWidth(_sixelCurrentX);
+    if (bottom > _sixelActualSize.height())
+        _sixelActualSize.setHeight(bottom);
+}
+
+void Vt102Emulation::processSixelByte(uint8_t cc)
+{
+    if (!_sixelStarted)
+        sixelBegin(30, 6);
+
+    if (_sixelPrefix != 0) {
+        if (_sixelPrefix == 1 || _sixelPrefix == 3) {
+            if ((cc >= '0' && cc <= '9') || cc == ';') {
+                if (_sixelParams.size() < 64)
+                    _sixelParams.append(char(cc));
+                return;
+            }
+            const QVector<int> p = parseSixelParams(_sixelParams);
+            _sixelParams.clear();
+            const int prefix = _sixelPrefix;
+            _sixelPrefix = 0;
+            if (prefix == 1) {
+                if (p.size() >= 5) {
+                    const int index = p[0];
+                    const int colorSpace = p[1];
+                    if (colorSpace == 2)
+                        sixelSetColorRGB(index, p[2], p[3], p[4]);
+                    else if (colorSpace == 1)
+                        sixelSetColorHSL(index, p[2], p[4], p[3]);
+                } else if (p.size() == 1) {
+                    if (p[0] >= 0 && p[0] < MAX_SIXEL_COLORS)
+                        _sixelCurrentColor = static_cast<uint8_t>(p[0]);
+                }
+            } else {
+                if (p.size() >= 2 && p[0] > 0 && p[1] > 0)
+                    _sixelAspect = qMakePair(p[0], p[1]);
+                if (p.size() >= 4 && p[2] > 0 && p[3] > 0) {
+                    if (!_sixelHasPixels)
+                        sixelBegin(p[2], p[3]);
+                    else
+                        _sixelActualSize = QSize(qMin(p[2], _sixelImage.width()), qMin(p[3], _sixelImage.height()));
+                }
+            }
+        } else if (_sixelPrefix == 2) {
+            if (cc >= '0' && cc <= '9') {
+                if (_sixelParams.size() < 16)
+                    _sixelParams.append(char(cc));
+                return;
+            }
+            int repeat = 0;
+            for (int i = 0; i < _sixelParams.size(); ++i) {
+                const char c = _sixelParams.at(i);
+                if (c >= '0' && c <= '9')
+                    repeat = qMin(repeat * 10 + (c - '0'), MAX_IMAGE_DIM);
+            }
+            if (repeat < 1)
+                repeat = 1;
+            _sixelParams.clear();
+            _sixelPrefix = 0;
+            if (cc >= '?' && cc <= '~') {
+                sixelAddChar(cc, repeat);
+                return;
+            }
+        }
+    }
+
+    if (cc >= '?' && cc <= '~') {
+        sixelAddChar(cc, 1);
+        return;
+    }
+    switch (cc) {
+    case '$':
+        _sixelCurrentX = 0;
+        break;
+    case '-':
+        _sixelCurrentX = 0;
+        ++_sixelVerticalPosition;
+        break;
+    case '#':
+        _sixelPrefix = 1;
+        _sixelParams.clear();
+        break;
+    case '!':
+        _sixelPrefix = 2;
+        _sixelParams.clear();
+        break;
+    case '"':
+        _sixelPrefix = 3;
+        _sixelParams.clear();
+        break;
+    default:
+        break;
+    }
+}
+
+void Vt102Emulation::processGraphicsToken(const QByteArray &payload)
+{
+    int dataPos = payload.indexOf(';');
+    if (dataPos < 0)
+        dataPos = payload.size();
+    if (dataPos > 1024)
+        return;
+    const QByteArray control = payload.left(dataPos);
+    const QByteArray b64 = payload.size() > dataPos ? payload.mid(dataPos + 1) : QByteArray();
+
+    const bool firstOfTransfer = _kittySavedKeys.isEmpty();
+    QMap<char, qint64> keys;
+    if (firstOfTransfer) {
+        keys['a'] = 't';
+        keys['t'] = 'd';
+        keys['q'] = 0;
+        keys['m'] = 0;
+        keys['f'] = 32;
+        keys['i'] = 0;
+        keys['I'] = 0;
+        keys['o'] = 0;
+        keys['X'] = 0;
+        keys['Y'] = 0;
+        keys['x'] = 0;
+        keys['y'] = 0;
+        keys['z'] = 0;
+        keys['C'] = 0;
+        keys['c'] = 0;
+        keys['r'] = 0;
+        keys['w'] = 0;
+        keys['h'] = 0;
+        keys['s'] = 0;
+        keys['v'] = 0;
+        keys['S'] = 0;
+        keys['O'] = 0;
+        keys['A'] = 255;
+        keys['d'] = 'a';
+        keys['p'] = -1;
+    } else {
+        keys = _kittySavedKeys;
+    }
+
+    if (!control.isEmpty()) {
+        const QList<QByteArray> pairs = control.split(',');
+        for (const QByteArray &pair : pairs) {
+            if (pair.isEmpty())
+                continue;
+            if (pair.size() < 3 || pair.at(1) != '=')
+                return;
+            const char key = pair.at(0);
+            const QByteArray val = pair.mid(2);
+            if (val.isEmpty())
+                return;
+            if ((val.at(0) >= '0' && val.at(0) <= '9') || val.at(0) == '-')
+                keys[key] = val.toLongLong();
+            else
+                keys[key] = val.at(0);
+        }
+    }
+
+    // Feature queries are allowed only in query actions; omit optional
+    // feature keys from the reply so clients fall back to base features.
+    if (keys['a'] == 'q' && keys.contains('e')) {
+        if (keys['q'] == 0) {
+            const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+            sendGraphicsReply(params, QString());
+        }
+        return;
+    }
+
+    QPixmap pixmap;
+
+    if (keys['a'] == 't' || keys['a'] == 'T' || keys['a'] == 'q') {
+        const char medium = static_cast<char>(keys['t']);
+        if (medium != 'd' && medium != 'f' && medium != 't') {
+            if (keys['q'] < 2 || keys['a'] == 'q') {
+                const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+                sendGraphicsReply(params, QStringLiteral("ENOTSUPPORTED:Unsupported transmission medium"));
+            }
+            return;
+        }
+        if (firstOfTransfer && keys['I'])
+            keys['i'] = getFreeGraphicsImageId();
+        if (firstOfTransfer || _kittyImageId != static_cast<quint32>(qMax<qint64>(0, keys['i']))) {
+            _kittyImageId = static_cast<quint32>(qMax<qint64>(0, keys['i']));
+            _kittyImageData.clear();
+        }
+        _kittyImageData.append(b64);
+        if (keys['m'] != 0) {
+            if (firstOfTransfer) {
+                _kittySavedKeys = keys;
+                _kittySavedKeys.remove('m');
+            }
+            return;
+        }
+
+        const QByteArray rawBase64 = _kittyImageData;
+        _kittyImageData.clear();
+        _kittyImageId = 0;
+        _kittySavedKeys.clear();
+
+        QByteArray data;
+        bool readOk = true;
+        if (medium == 'd') {
+            data = QByteArray::fromBase64(rawBase64);
+        } else {
+            const QString path = QString::fromUtf8(QByteArray::fromBase64(rawBase64));
+            // Kitty places its temporary tty-graphics-protocol files in /dev/shm
+            // on Linux; allow only that specific prefix below /dev.
+            const bool kittyTempFile = path.startsWith(QStringLiteral("/dev/shm/kitty-tty-graphics-protocol"));
+            const bool forbidden = path.isEmpty() || path.startsWith(QStringLiteral("/proc/"))
+                || path.startsWith(QStringLiteral("/sys/"))
+                || (path.startsWith(QStringLiteral("/dev/")) && !kittyTempFile);
+            const QFileInfo info(path);
+            QFile file(path);
+            if (forbidden || !info.exists() || !info.isFile() || !file.open(QIODevice::ReadOnly)) {
+                readOk = false;
+            } else {
+                if (keys['O'] > 0)
+                    file.seek(keys['O']);
+                data = keys['S'] > 0 ? file.read(keys['S']) : file.readAll();
+                file.close();
+                if (medium == 't' && path.contains(QStringLiteral("tty-graphics-protocol")))
+                    QFile::remove(path);
+                if (data.isEmpty())
+                    readOk = false;
+            }
+        }
+        if (!readOk) {
+            if (keys['q'] < 2 || keys['a'] == 'q') {
+                const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+                sendGraphicsReply(params, QStringLiteral("EBADF:Failed to read image file"));
+            }
+            return;
+        }
+
+        if (keys['o'] == 'z') {
+            qint64 expected = 0;
+            if (keys['f'] == 24 || keys['f'] == 32)
+                expected = (keys['f'] / 8) * keys['s'] * keys['v'];
+            else if (keys['S'] > 0)
+                expected = keys['S'];
+            if (expected <= 0 || expected > 512 * 1024 * 1024)
+                expected = 64 * 1024 * 1024;
+            QByteArray zlibData(4 + data.size(), Qt::Uninitialized);
+            const quint32 len = static_cast<quint32>(expected);
+            zlibData[0] = static_cast<char>((len >> 24) & 0xff);
+            zlibData[1] = static_cast<char>((len >> 16) & 0xff);
+            zlibData[2] = static_cast<char>((len >> 8) & 0xff);
+            zlibData[3] = static_cast<char>(len & 0xff);
+            std::memcpy(zlibData.data() + 4, data.constData(), static_cast<size_t>(data.size()));
+            const QByteArray out = qUncompress(zlibData);
+            if (!out.isEmpty())
+                data = out;
+        }
+
+        const int format = static_cast<int>(keys['f']);
+        if (format == 24 || format == 32) {
+            const int bpp = format / 8;
+            const qint64 w = keys['s'];
+            const qint64 h = keys['v'];
+            const qint64 byteCount = bpp * w * h;
+            if (w <= 0 || h <= 0 || byteCount <= 0 || byteCount > 256 * 1024 * 1024
+                || data.size() < byteCount) {
+                if (keys['q'] < 2 || keys['a'] == 'q') {
+                    const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+                    sendGraphicsReply(params, QStringLiteral("EINVAL:Invalid image data"));
+                }
+                return;
+            }
+            QImage img(reinterpret_cast<const uchar *>(data.constData()), static_cast<int>(w), static_cast<int>(h),
+                       static_cast<int>(w * bpp),
+                       format == 24 ? QImage::Format_RGB888 : QImage::Format_RGBA8888);
+            if (!img.isNull())
+                pixmap = QPixmap::fromImage(img.copy());
+        } else if (format == 100) {
+            QImage img;
+            if (img.loadFromData(data) && !img.isNull())
+                pixmap = QPixmap::fromImage(img);
+        } else {
+            if (keys['q'] < 2 || keys['a'] == 'q') {
+                const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+                sendGraphicsReply(params, QStringLiteral("ENOTSUPPORTED:Unsupported image format"));
+            }
+            return;
+        }
+
+        if (pixmap.isNull()) {
+            if (keys['q'] < 2 || keys['a'] == 'q') {
+                const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+                sendGraphicsReply(params, QStringLiteral("EINVAL:Invalid image data"));
+            }
+            return;
+        }
+
+        if (keys['a'] == 'q') {
+            const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+            sendGraphicsReply(params, QString());
+            return;
+        }
+
+        if (keys['i']) {
+            _currentScreen->delPlacements('i', keys['i'], -1, 0, 0, 0);
+            _graphicsImages.insert(static_cast<int>(keys['i']), pixmap);
+        }
+        if (keys['q'] == 0 && keys['a'] == 't' && keys['i']) {
+            QString params = QStringLiteral("i=") + QString::number(keys['i']);
+            if (keys['I'])
+                params += QStringLiteral(",I=") + QString::number(keys['I']);
+            sendGraphicsReply(params, QString());
+        }
+        if (keys['a'] == 't')
+            return;
+    }
+
+    if (keys['a'] == 'p' || (keys['a'] == 'T' && keys['m'] == 0)) {
+        if (keys['a'] == 'p')
+            pixmap = _graphicsImages.value(static_cast<int>(keys['i']));
+        if (!pixmap.isNull()) {
+            int sx = static_cast<int>(keys['x']);
+            int sy = static_cast<int>(keys['y']);
+            int sw = keys['w'] > 0 ? static_cast<int>(keys['w']) : pixmap.width() - sx;
+            int sh = keys['h'] > 0 ? static_cast<int>(keys['h']) : pixmap.height() - sy;
+            if (sx < 0) { sw += sx; sx = 0; }
+            if (sy < 0) { sh += sy; sy = 0; }
+            if (sx < pixmap.width() && sy < pixmap.height()) {
+                sw = qMin(sw, pixmap.width() - sx);
+                sh = qMin(sh, pixmap.height() - sy);
+            } else {
+                sw = sh = 0;
+            }
+            if (sw <= 0 || sh <= 0) {
+                if (keys['q'] < 2) {
+                    const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+                    sendGraphicsReply(params, QStringLiteral("EINVAL:Invalid source rectangle"));
+                }
+                return;
+            }
+            if (sx != 0 || sy != 0 || sw != pixmap.width() || sh != pixmap.height())
+                pixmap = pixmap.copy(sx, sy, sw, sh);
+
+            int cellWidth = 8, cellHeight = 16;
+            getCellSize(_currentScreen, cellWidth, cellHeight);
+            if (keys['c'] > 0 || keys['r'] > 0) {
+                if (keys['c'] > 0 && keys['r'] > 0) {
+                    const QSize target(static_cast<int>(keys['c']) * cellWidth,
+                                       static_cast<int>(keys['r']) * cellHeight);
+                    const QSize fit = pixmap.size().scaled(target, Qt::KeepAspectRatio);
+                    pixmap = pixmap.scaled(fit, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                } else if (keys['c'] > 0) {
+                    pixmap = pixmap.scaledToWidth(qMax(1, static_cast<int>(keys['c']) * cellWidth), Qt::SmoothTransformation);
+                } else {
+                    pixmap = pixmap.scaledToHeight(qMax(1, static_cast<int>(keys['r']) * cellHeight), Qt::SmoothTransformation);
+                }
+            }
+
+            int rows = keys['r'] > 0 ? static_cast<int>(keys['r']) : -1;
+            int cols = keys['c'] > 0 ? static_cast<int>(keys['c']) : -1;
+            _currentScreen->addPlacement(pixmap, rows, cols, -1, -1,
+                                         TerminalGraphicsPlacement_t::Kitty,
+                                         true,
+                                         keys['C'] == 0 ? 1 : 0,
+                                         true,
+                                         static_cast<int>(keys['z']),
+                                         static_cast<int>(keys['i']),
+                                         static_cast<int>(keys['p']),
+                                         qBound(0.0, keys['A'] / 255.0, 1.0),
+                                         static_cast<int>(keys['X']),
+                                         static_cast<int>(keys['Y']));
+            if (keys['q'] == 0 && keys['i']) {
+                QString params = QStringLiteral("i=") + QString::number(keys['i']);
+                if (keys['I'])
+                    params += QStringLiteral(",I=") + QString::number(keys['I']);
+                if (keys['p'] >= 0)
+                    params += QStringLiteral(",p=") + QString::number(keys['p']);
+                sendGraphicsReply(params, QString());
+            }
+        } else {
+            if (keys['q'] < 2 && (keys['i'] || keys['q'] == 0)) {
+                const QString params = QStringLiteral("i=") + QString::number(keys['i']);
+                sendGraphicsReply(params, QStringLiteral("ENOENT:No such image"));
+            }
+        }
+    }
+
+    if (keys['a'] == 'd') {
+        // Any delete command aborts an in-progress chunked upload.
+        _kittyImageData.clear();
+        _kittySavedKeys.clear();
+        _kittyImageId = 0;
+
+        const char rawAction = static_cast<char>(keys['d']);
+        const char action = static_cast<char>(rawAction | 0x20);
+        const bool freeData = rawAction >= 'A' && rawAction <= 'Z';
+        const int id = static_cast<int>(keys['i']);
+        const int pid = static_cast<int>(keys['p']);
+        // x/y are 1-based cell coordinates for all actions except r/R,
+        // where they delimit an inclusive range of image ids.
+        int x = keys['x'] > 0 ? static_cast<int>(keys['x']) - 1 : 0;
+        int y = keys['y'] > 0 ? static_cast<int>(keys['y']) - 1 : 0;
+        const int z = static_cast<int>(keys['z']);
+
+        if (action == 'r') {
+            _currentScreen->delPlacements('r', 0, -1,
+                                          static_cast<int>(keys['x']),
+                                          static_cast<int>(keys['y']), 0);
+        } else if (action == 'n') {
+            // Image-number deletion is not tracked separately; treat as no-op.
+        } else if (action == 'c') {
+            x = _currentScreen->getCursorX();
+            y = _currentScreen->getCursorY();
+            _currentScreen->delPlacements('p', 0, -1, x, y, 0);
+        } else if (action == 'p' || action == 'q') {
+            _currentScreen->delPlacements(action, 0, -1, x, y, z);
+        } else {
+            const qint64 placementId = (action == 'i' && keys['p'] > 0) ? pid : -1;
+            _currentScreen->delPlacements(action, id, placementId, x, y, z);
+        }
+
+        if (freeData) {
+            if (action == 'a') {
+                _graphicsImages.clear();
+            } else if (action == 'i' && keys['i']) {
+                _graphicsImages.remove(id);
+            } else if (action == 'r') {
+                for (auto it = _graphicsImages.begin(); it != _graphicsImages.end();) {
+                    if (it.key() >= keys['x'] && it.key() <= keys['y'])
+                        it = _graphicsImages.erase(it);
+                    else
+                        ++it;
+                }
+            }
+        }
+    }
+}

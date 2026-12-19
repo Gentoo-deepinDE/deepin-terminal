@@ -11,7 +11,6 @@
 #include <QDateTime>
 #include <QTextCodec>
 #include <exception>
-#include <chardet/chardet.h>
 
 #if (QT_VERSION < QT_VERSION_CHECK(6, 0, 0))
 #include <QRegExp>
@@ -433,66 +432,10 @@ QByteArray DetectCode::EncaDetectCode(QString filepath)
  */
 int DetectCode::ChartDet_DetectingTextCoding(const char *str, QString &encoding, float &confidence)
 {
-    DetectObj *obj = detect_obj_init();
-
-    if (obj == nullptr) {
-        qWarning() << "Code identification libarary memory allocation failed\n";
-        return CHARDET_MEM_ALLOCATED_FAIL;
-    }
-
-    /* 另一种编码识别逻辑，暂且保留*/
-    /*size_t buffer_size = 1024;
-    char *buff = new char[buffer_size];
-    memset(buff, 0, buffer_size);
-
-    FILE *fp;
-    fp = fopen(filepath.toLocal8Bit().data(), "rb");
-    if (fp) {
-        while (!feof(fp)) {
-            size_t len = fread(buff, 1, buffer_size, fp);
-            detect(buff, &obj);
-            QString encoding = obj->encoding;
-            if (encoding == "") {
-                continue;
-            } else if (!encoding.isEmpty()) {
-                break;
-            }
-            fclose(fp);
-        }
-    }
-
-    delete [] buff;
-    buff = nullptr;*/
-
-#ifndef CHARDET_BINARY_SAFE
-    // before 1.0.5. This API is deprecated on 1.0.5
-    switch (detect(str, &obj))
-#else
-    // from 1.0.5
-    switch (detect_r(str, strlen(str), &obj))
-#endif
-    {
-        case CHARDET_OUT_OF_MEMORY:
-            qInfo() << "On handle processing, occured out of memory\n";
-            detect_obj_free(&obj);
-            return CHARDET_OUT_OF_MEMORY;
-        case CHARDET_NULL_OBJECT:
-            qInfo() << "2st argument of chardet() is must memory allocation with detect_obj_init API\n";
-            return CHARDET_NULL_OBJECT;
-    }
-
-#ifndef CHARDET_BOM_CHECK
-        // qInfo() << "encoding:" << obj->encoding << "; confidence: " << obj->confidence;
-#else
-    // from 1.0.6 support return whether exists BOM
-    qInfo() << "encoding:" << obj->encoding << "; confidence: " << obj->confidence << "; bom: " << obj->bom;
-#endif
-
-    encoding = obj->encoding;
-    confidence = obj->confidence;
-    detect_obj_free(&obj);
-
-    return CHARDET_SUCCESS;
+    Q_UNUSED(str);
+    encoding.clear();
+    confidence = 0.0f;
+    return 0;
 }
 
 /**

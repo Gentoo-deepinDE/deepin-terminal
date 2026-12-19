@@ -29,7 +29,15 @@
 // Qt
 #include <QKeyEvent>
 #include <QHash>
+#include <QMap>
+#include <QPair>
 #include <QTimer>
+#include <QImage>
+#include <QPixmap>
+#include <QByteArray>
+#include <QSize>
+
+#include <cstdint>
 
 // Konsole
 #include "Emulation.h"
@@ -159,6 +167,9 @@ private:
   void requestWindowAttribute(int);
 
   void reportTerminalType();
+  void reportPixelSize();
+  void reportCellSize();
+  void reportSize();
   void reportSecondaryAttributes();
   void reportStatus();
   void reportAnswerBack();
@@ -235,6 +246,55 @@ private:
   QTimer* _titleUpdateTimer;
 
     bool _reportFocusEvents;
+
+    // ========== Graphics protocols (Kitty graphics, Sixel) ==========
+    bool _apcInProgress = false;
+    bool _apcEsc = false;
+    QByteArray _apcBuffer;
+    void handleApcChar(wchar_t cc);
+    void finishApc();
+    void abortApc();
+
+    bool _dcsInProgress = false;
+    bool _dcsEsc = false;
+    bool _dcsIgnore = false;
+    bool _dcsSixel = false;
+    QByteArray _dcsHeader;
+    void handleDcsChar(wchar_t cc);
+    void finishDcs();
+    void abortDcs();
+
+    // Kitty graphics protocol
+    QHash<int, QPixmap> _graphicsImages;
+    QMap<char, qint64> _kittySavedKeys;
+    QByteArray _kittyImageData;
+    quint32 _kittyImageId = 0;
+    void processGraphicsToken(const QByteArray &payload);
+    void sendGraphicsReply(const QString &params, const QString &error = QString());
+    int getFreeGraphicsImageId();
+
+    // Sixel graphics
+    static const int MAX_SIXEL_COLORS = 256;
+    static const int MAX_IMAGE_DIM = 16384;
+    bool _sixelStarted = false;
+    bool _sixelHasPixels = false;
+    QImage _sixelImage;
+    QSize _sixelActualSize;
+    QPair<int, int> _sixelAspect{1, 1};
+    int _sixelCurrentX = 0;
+    int _sixelVerticalPosition = 0;
+    uint8_t _sixelCurrentColor = 0;
+    bool _sixelScrolling = true;
+    int _sixelPrefix = 0;
+    QByteArray _sixelParams;
+    void sixelBegin(int width, int height);
+    void sixelAbort();
+    void sixelFinish();
+    void sixelSetColorRGB(int index, int red, int green, int blue);
+    void sixelSetColorHSL(int index, int hue, int saturation, int value);
+    void sixelAddChar(uint8_t character, int repeat = 1);
+    void processSixelByte(uint8_t cc);
+    // =================================================================
 
     // ========== OSC52 Clipboard Support ==========
     /**

@@ -130,7 +130,7 @@ Q_OBJECT
      * Sets the size of the window (in lines and columns of characters)
      * used by this teletype.
      */
-    void setWindowSize(int lines, int cols);
+    void setWindowSize(int lines, int cols, int pixelWidth = -1, int pixelHeight = -1);
 
     /** Returns the size of the window used by this teletype.  See setWindowSize() */
     QSize windowSize() const;
@@ -218,6 +218,8 @@ Q_OBJECT
 
     int  _windowColumns;
     int  _windowLines;
+    int  _windowPixelColumns;
+    int  _windowPixelLines;
     char _eraseChar;
     bool _xonXoff;
     bool _utf8;
