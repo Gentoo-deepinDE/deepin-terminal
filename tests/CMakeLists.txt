@@ -29,9 +29,7 @@ include_directories("src/encodeplugin")
 include_directories("src/remotemanage")
 include_directories("src/views")
 include_directories("src/main")
-include_directories("src/3rdparty/terminalwidget/lib/")
-include_directories("src/3rdparty/terminalwidget/lib/history")
-include_directories("src/3rdparty/terminalwidget/lib/history/compact")
+include_directories("src/terminalwidget")
 
 FILE(GLOB allSource
     ../src/common/*.cpp
@@ -59,11 +57,12 @@ FILE(GLOB allHeaders
     ../src/views/*.h
 )
 
-FILE(GLOB allThirdPartySource
-    ../3rdparty/terminalwidget/lib/*.cpp
-    ../3rdparty/terminalwidget/lib/history/*.cpp
-    ../3rdparty/terminalwidget/lib/history/compact/*.cpp
-    ../3rdparty/terminalwidget/lib/encodes/*.cpp
+# 自研头文件加入目标（保证 automoc 生成 meta 对象）
+FILE(GLOB selfWidgetHeaders ../src/terminalwidget/*.h)
+list(APPEND allHeaders ${selfWidgetHeaders})
+
+FILE(GLOB allSelfWidgetSource
+    ../src/terminalwidget/*.cpp
 )
 
 FILE(GLOB qrcFiles
@@ -78,7 +77,6 @@ FILE(GLOB allTestHeader
     src/remotemanage/*.h
     src/settings/*.h
     src/views/*.h
-    src/3rdparty/terminalwidget/lib/*.h
 )
 
 FILE(GLOB allTestSource
@@ -91,52 +89,12 @@ FILE(GLOB allTestSource
     src/views/*.cpp
 )
 
-if (HAVE_LAYER_SHELL)
-    FILE(GLOB layerShellTestSource
-        src/waylandlayershell/*.cpp
-    )
-    FILE(GLOB layerShellTestHeader
-        src/waylandlayershell/*.h
-    )
-    list(APPEND allTestSource ${layerShellTestSource})
-    list(APPEND allTestHeader ${layerShellTestHeader})
-    list(APPEND allSource
-        ../src/waylandlayershell/layershellwindow.cpp
-        ../src/waylandlayershell/qwaylandlayershellintegration_p.cpp
-        ../src/waylandlayershell/qwaylandlayershellsurface_p.cpp
-        ../src/waylandlayershell/quakelayershell.cpp
-        ../src/waylandlayershell/treelandlayershellextension.cpp
-    )
-    list(APPEND allHeaders
-        ../src/waylandlayershell/layershellwindow.h
-        ../src/waylandlayershell/qwaylandlayershellintegration_p.h
-        ../src/waylandlayershell/qwaylandlayershellsurface_p.h
-        ../src/waylandlayershell/quakelayershell.h
-        ../src/waylandlayershell/treelandlayershellextension.h
-    )
-    add_definitions(-DTERMINAL_HAVE_LAYER_SHELL)
-    include_directories("../src/waylandlayershell")
-endif()
-
-set(UI ../3rdparty/terminalwidget/lib/SearchBar.ui)
-if(QT_VERSION_MAJOR EQUAL 6)
-    qt6_wrap_ui(UI_SRCS ${UI})
-else()
-    qt5_wrap_ui(UI_SRCS ${UI})
-endif()
-
-set(KB_LAYOUT_DIR "${CMAKE_INSTALL_FULL_DATADIR}/${TERMINALWIDGET_LIBRARY_NAME}/kb-layouts")
-set(COLORSCHEMES_DIR "${CMAKE_INSTALL_FULL_DATADIR}/${TERMINALWIDGET_LIBRARY_NAME}/color-schemes")
-set(TRANSLATIONS_DIR "${CMAKE_INSTALL_FULL_DATADIR}/${TERMINALWIDGET_LIBRARY_NAME}/translations")
-
-add_definitions("-DHAVE_POSIX_OPENPT")
-add_definitions("-DKB_LAYOUT_DIR=\"${KB_LAYOUT_DIR}\"")
-add_definitions("-DCOLORSCHEMES_DIR=\"${COLORSCHEMES_DIR}\"")
-add_definitions("-DTRANSLATIONS_DIR=\"${TRANSLATIONS_DIR}\"")
+# 自研组件不含内部 UI
+set(UI_SRCS "")
 
 add_executable(${PROJECT_NAME_TEST}
     ${UI_SRCS}
-    ${allThirdPartySource}
+    ${allSelfWidgetSource}
     ${allHeaders}
     ${allSource}
     ${allTestHeader}
@@ -160,14 +118,6 @@ target_include_directories(${PROJECT_NAME_TEST} PUBLIC
 find_package(ICU COMPONENTS i18n uc REQUIRED)
 
 target_link_libraries(${PROJECT_NAME_TEST} PUBLIC ${LINK_LIBS} Qt${QT_VERSION_MAJOR}::Test ${GTEST_LIBRARIES} ${GTEST_MAIN_LIBRARIES} -lpthread -lm ICU::i18n ICU::uc chardet uchardet)
-
-if (HAVE_LAYER_SHELL)
-    target_link_libraries(${PROJECT_NAME_TEST} PUBLIC Qt6::WaylandClientPrivate Qt6::GuiPrivate)
-    qt_generate_wayland_protocol_client_sources(${PROJECT_NAME_TEST} FILES
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/waylandlayershell/protocol/wlr-layer-shell-unstable-v1.xml
-        ${CMAKE_CURRENT_SOURCE_DIR}/../src/waylandlayershell/protocol/treeland-layer-shell-extension-unstable-v1.xml
-        ${WAYLAND_PROTOCOLS_DATADIR}/stable/xdg-shell/xdg-shell.xml)
-endif()
 
 #------------------------------ 创建'make test'指令---------------------------------------
 add_custom_target(test

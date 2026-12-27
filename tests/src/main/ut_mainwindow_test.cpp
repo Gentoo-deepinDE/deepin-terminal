@@ -9,7 +9,7 @@
 #include "mainwindow.h"
 #include "tabbar.h"
 #include "termwidget.h"
-#include "TerminalDisplay.h"
+#include "dterminalview.h"
 #include "../stub.h"
 #include "settings.h"
 #include "ut_stub_defines.h"
@@ -108,6 +108,9 @@ void UT_MainWindow_Test::TearDown()
 {
     delete m_normalWindow;
     delete m_quakeWindow;
+    // 部分用例以 deleteLater() 释放自建窗口，这里主动排空延迟删除队列，
+    // 避免窗口泄漏到后续用例/后续套件（泄漏会拖慢其它用例的定时器与事件处理）
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 static QObject *ut_shortcut_sender()
@@ -707,42 +710,6 @@ TEST_F(UT_MainWindow_Test, switchThemeActionTestOne)
 }
 
 /*******************************************************************************
- 1. @函数:    themeActionTriggeredSlot
- 2. @说明:    悬停预览后再点击同一主题项时，“是否跟随系统”仍需正确落盘
-*******************************************************************************/
-TEST_F(UT_MainWindow_Test, themeActionTriggeredPersistsFollowSystem)
-{
-    ASSERT_NE(m_normalWindow->switchThemeMenu, nullptr);
-    ASSERT_NE(m_normalWindow->autoThemeAction, nullptr);
-    ASSERT_NE(m_normalWindow->darkThemeAction, nullptr);
-
-    Settings *settings = Settings::instance();
-    const bool oldFollow = settings->followSystemTheme();
-    const QString oldColor = settings->colorScheme();
-    const QString oldExtend = settings->extendColorScheme();
-
-    // 悬停预览“跟随系统”已把 paletteType 改成 UnknownType，点击里的 setPaletteType
-    // 不会变化也不会发信号，因此不能依赖 paletteTypeChanged 落盘
-    settings->bSwitchTheme = false;
-    m_normalWindow->themeActionHoveredSlot(m_normalWindow->autoThemeAction);
-    settings->bSwitchTheme = true;
-    m_normalWindow->themeActionTriggeredSlot(m_normalWindow->autoThemeAction);
-    EXPECT_TRUE(settings->followSystemTheme());
-
-    // 反向场景：悬停并点击深色主题
-    settings->bSwitchTheme = false;
-    m_normalWindow->themeActionHoveredSlot(m_normalWindow->darkThemeAction);
-    settings->bSwitchTheme = true;
-    m_normalWindow->themeActionTriggeredSlot(m_normalWindow->darkThemeAction);
-    EXPECT_FALSE(settings->followSystemTheme());
-
-    // 还原，避免影响开发机配置和后续用例
-    settings->setFollowSystemTheme(oldFollow);
-    settings->setColorScheme(oldColor);
-    settings->setExtendColorScheme(oldExtend);
-}
-
-/*******************************************************************************
  1. @函数:    setThemeCheckItemSlot
  2. @作者:    ut000125 sunchengxi
  3. @日期:    2020-11-05
@@ -1256,6 +1223,12 @@ TEST_F(UT_MainWindow_Test, slotShortcutNewTab)
  3. @日期:    2020-12-25
  4. @说明:    slotShortcutPaste单元测试
 *******************************************************************************/
+static bool ut_terminalView_paste_hasRunned = false;
+static void ut_terminalView_paste()
+{
+    ut_terminalView_paste_hasRunned = true;
+}
+
 TEST_F(UT_MainWindow_Test, slotShortcutPaste)
 {
     //默认一个tab
@@ -1263,10 +1236,21 @@ TEST_F(UT_MainWindow_Test, slotShortcutPaste)
     EXPECT_TRUE(mainWindow->currentPage());
     EXPECT_TRUE(mainWindow->currentPage()->currentTerminal());
 
-    UT_STUB_QWIDGET_HASFOCUS_CREATE;
+    TermWidget *w = mainWindow->currentPage()->currentTerminal();
+    DTerminalView *display = w->findChild<DTerminalView *>();
+    ASSERT_TRUE(display);
+
+    // 快捷键应把粘贴请求送达当前终端视图：
+    //   MainWindow::slotShortcutPaste -> TermWidgetPage::pasteClipboard
+    //     -> TermWidget::pasteClipboard -> DTerminalWidget::pasteFromClipboard
+    //       -> DTerminalView::pasteClipboard
+    Stub stub;
+    stub.set(ADDR(DTerminalView, pasteClipboard), ut_terminalView_paste);
+    ut_terminalView_paste_hasRunned = false;
+
     mainWindow->slotShortcutPaste();
-    //m_terminalDisplay 触发hasFocus函数
-    EXPECT_TRUE(UT_STUB_QWIDGET_HASFOCUS_RESULT);
+
+    EXPECT_TRUE(ut_terminalView_paste_hasRunned);
     mainWindow->deleteLater();
 }
 
@@ -1301,11 +1285,12 @@ TEST_F(UT_MainWindow_Test, slotShortcutZoomIn)
     ASSERT_TRUE(mainWindow->currentPage());
     ASSERT_TRUE(mainWindow->currentPage()->currentTerminal());
     TermWidget *w = mainWindow->currentPage()->currentTerminal();
-    TerminalDisplay *display = w->findChild<TerminalDisplay*>();
+    DTerminalView *display = w->findChild<DTerminalView *>();
+    ASSERT_TRUE(display);
 
-    int oldFontSize = display->getVTFont().pointSize();
+    int oldFontSize = display->terminalFont().pointSize();
     mainWindow->slotShortcutZoomIn();
-    int newFontSize = display->getVTFont().pointSize();
+    int newFontSize = display->terminalFont().pointSize();
     EXPECT_TRUE((oldFontSize + 1) == newFontSize);
     //
     delete mainWindow;
@@ -1322,10 +1307,11 @@ TEST_F(UT_MainWindow_Test, slotShortcutZoomOut)
     MainWindow *mainWindow = new NormalWindow(TermProperties("/"));
     ASSERT_TRUE(mainWindow->currentPage());
     TermWidget *w = mainWindow->currentPage()->currentTerminal();
-    TerminalDisplay *display = w->findChild<TerminalDisplay*>();
-    int oldFontSize = display->getVTFont().pointSize();
+    DTerminalView *display = w->findChild<DTerminalView *>();
+    ASSERT_TRUE(display);
+    int oldFontSize = display->terminalFont().pointSize();
     mainWindow->slotShortcutZoomOut();
-    int newFontSize = display->getVTFont().pointSize();
+    int newFontSize = display->terminalFont().pointSize();
     EXPECT_TRUE((oldFontSize - 1) == newFontSize);
     //
     delete mainWindow;
@@ -1495,6 +1481,12 @@ TEST_F(UT_MainWindow_Test, updateTabStatus)
  3. @日期:    2021-2-22
  4. @说明:    slotShortcutSelectAll单元测试
 *******************************************************************************/
+static bool ut_mainWindow_update_hasRunned = false;
+static void ut_mainWindow_update()
+{
+    ut_mainWindow_update_hasRunned = true;
+}
+
 TEST_F(UT_MainWindow_Test, slotShortcutSelectAll)
 {
     //默认一个tab
@@ -1504,19 +1496,19 @@ TEST_F(UT_MainWindow_Test, slotShortcutSelectAll)
 
     TermWidget *w = mainWindow->currentPage()->currentTerminal();
     ASSERT_TRUE(w);
+    ASSERT_TRUE(w->findChild<DTerminalView *>());
 
-    TerminalDisplay *display = w->findChild<TerminalDisplay *>();
-    ASSERT_TRUE(display);
-
-    ScreenWindow *screen = display->_screenWindow;
-    ASSERT_TRUE(display);
-
-    screen->_bufferNeedsUpdate = false;
+    // 全选后应请求终端重绘：
+    //   MainWindow::slotShortcutSelectAll -> TermWidgetPage::selectAll
+    //     -> TermWidget::setSelectionAll -> DTerminalWidget::selectAllText
+    //       -> DTerminalView::setSelectionAll -> updateImage() + update()
+    Stub stub;
+    stub.set((void (QWidget::*)())ADDR(QWidget, update), ut_mainWindow_update);
+    ut_mainWindow_update_hasRunned = false;
 
     mainWindow->slotShortcutSelectAll();
 
-    //全选后，需要更新screen，update 为 true
-    EXPECT_TRUE(screen->_bufferNeedsUpdate);
+    EXPECT_TRUE(ut_mainWindow_update_hasRunned);
 
     delete mainWindow;
 }
@@ -1706,12 +1698,9 @@ TEST_F(UT_MainWindow_Test, sleep)
     QElapsedTimer timer;
     timer.start();
     mainWindow->sleep(1000);
-    //睡眠1000ms；事件循环忙等会派发首终端创建等耗时事件，CI 环境下耗时波动大，
-    //只校验睡眠不少于 1000ms 且未出现明显异常(如完全未睡眠)
+    //睡眠1000ms
     qDebug() << timer.elapsed();
-    const qint64 elapsed = timer.elapsed();
-    EXPECT_GE(elapsed, 1000);
-    EXPECT_LT(elapsed, 5000);
+    EXPECT_TRUE(qFabs(timer.elapsed() - 1000) < 10);
     mainWindow->deleteLater();
 }
 

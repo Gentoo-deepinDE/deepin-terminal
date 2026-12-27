@@ -8,19 +8,16 @@
 
 #include <QtGlobal>
 #include <QString>
-/*
-   TERMINALWIDGET_VERSION is (major << 16) + (minor << 8) + patch.
-   can be used like #if (TERMINALWIDGET_VERSION >= QT_VERSION_CHECK(0, 7, 1))
-*/
-#define TERMINALWIDGET_VERSION      QT_VERSION_CHECK(TERMINALWIDGET_VERSION_MAJOR, TERMINALWIDGET_VERSION_MINOR, TERMINALWIDGET_VERSION_PATCH)
+
 #define KEY_WIDGET_RUN   (Qt::Key_Enter)
 
 #define SEARCHBAR_RIGHT_MARGIN 382
 
 #define STEP_OPACITY 5
 
-// qterminal
-const QString TERM_WIDGET_NAME = "Konsole::TerminalScreen";
+// 终端渲染部件的类名（焦点判定时与 metaObject()->className() 比对）。
+// 焦点代理链最终落在视图类上，须与其类名一致，否则焦点判定恒为假
+const QString TERM_WIDGET_NAME = "DTerminalView";
 
 // log
 // 性能测试相关日志

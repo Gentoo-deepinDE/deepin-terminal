@@ -75,7 +75,6 @@ else()
     set(QT_VERSION_MAJOR 5)
 endif()
 message("   >>> Found Qt version: ${QT_VERSION_MAJOR}")
-set(QT_DESIRED_VERSION ${QT_VERSION_MAJOR})
 
 if (QT_VERSION_MAJOR MATCHES 6)
     set(DTK_VERSION_MAJOR 6)
@@ -97,36 +96,8 @@ include(FindPkgConfig)
 pkg_search_module(GOBJECT REQUIRED gobject-2.0)
 pkg_check_modules(LIBSECRET REQUIRED libsecret-1)
 pkg_check_modules(XCB_EWMH REQUIRED xcb-ewmh x11)
-pkg_get_variable(WAYLAND_PROTOCOLS_DATADIR wayland-protocols pkgdatadir)
 
-# --- wlr-layer-shell support (Wayland quake terminal) -------------------------
-set(HAVE_LAYER_SHELL FALSE)
-if (QT_VERSION_MAJOR MATCHES 6 AND WAYLAND_PROTOCOLS_DATADIR)
-    find_package(Qt6 QUIET COMPONENTS WaylandClient GuiPrivate)
-    if (TARGET Qt6::WaylandClientPrivate AND TARGET Qt6::qtwaylandscanner AND TARGET Qt6::GuiPrivate)
-        if (NOT TARGET Wayland::Scanner)
-            find_program(WAYLAND_SCANNER_EXECUTABLE NAMES wayland-scanner)
-            if (WAYLAND_SCANNER_EXECUTABLE)
-                add_executable(Wayland::Scanner IMPORTED)
-                set_target_properties(Wayland::Scanner PROPERTIES
-                    IMPORTED_LOCATION "${WAYLAND_SCANNER_EXECUTABLE}")
-            endif()
-        endif()
-        if (TARGET Wayland::Scanner)
-            set(HAVE_LAYER_SHELL TRUE)
-        endif()
-    endif()
-endif()
-message("   >>> Build with layer-shell: ${HAVE_LAYER_SHELL}")
-
-
-# Compile definitions for TerminalWidget
-# So we can use QT_VERSION_CHECK
-set(TERMINALWIDGET_VERSION_MAJOR "0")
-set(TERMINALWIDGET_VERSION_MINOR "14")
-set(TERMINALWIDGET_VERSION_PATCH "1")
-
-add_subdirectory(3rdparty/terminalwidget)
+include_directories("src/terminalwidget")
 
 include_directories(${DtkWidget_INCLUDE_DIRS})
 include_directories(${DtkGui_INCLUDE_DIRS})
@@ -139,7 +110,6 @@ include_directories("src/main")
 include_directories("src/remotemanage")
 include_directories("src/settings")
 include_directories("src/views")
-include_directories("3rdparty/terminalwidget/lib")
 
 set(LINK_LIBS
     Qt${QT_VERSION_MAJOR}::Core
@@ -183,7 +153,7 @@ set (DTNG_CPP_FILES
     src/main/windowsmanager.cpp
     src/main/mainwindow.cpp
     src/main/terminalapplication.cpp
-    src/main/termproperties.cpp    
+    src/main/termproperties.cpp
     src/main/dbusmanager.cpp
     src/remotemanage/groupconfigoptdlg.cpp
     src/remotemanage/remotemanagementpanel.cpp
@@ -267,26 +237,64 @@ set (DTNG_HEADER_FILES
     src/views/themepreviewarea.h
 )
 
+# 自研终端组件：源码直接编入主程序（源码集成，非库链接）。
+find_package(ICU COMPONENTS uc i18n REQUIRED)
+pkg_check_modules(chardet REQUIRED chardet)
+include_directories(${chardet_INCLUDE_DIRS})
+# 安装前缀归一化：默认前缀改为 /usr（须在下方数据目录宏之前，否则宏会记下 /usr/local）
+if (CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+    set(CMAKE_INSTALL_PREFIX /usr CACHE PATH "Install path prefix, prepended onto install directories" FORCE)
+endif ()
+
+# 数据资源安装与运行期解析：系统目录（安装路径）优先，目录缺失或没有匹配
+# 文件时回退工程源码数据目录（仅 Debug 构建带 SOURCE_DATA_DIR 宏，保证本机
+# 不安装也能加载；系统目录存在但为空同样视为未命中，见 listSchemePaths）。
+set(KB_LAYOUT_DIR "${CMAKE_INSTALL_PREFIX}/share/deepin-terminal/kb-layouts")
+set(COLORSCHEMES_DIR "${CMAKE_INSTALL_PREFIX}/share/deepin-terminal/color-schemes")
+message(STATUS "Keyboard layouts will be installed in: ${KB_LAYOUT_DIR}")
+message(STATUS "Color schemes will be installed in: ${COLORSCHEMES_DIR}")
+add_definitions(-DKB_LAYOUT_DIR="${KB_LAYOUT_DIR}")
+add_definitions(-DCOLORSCHEMES_DIR="${COLORSCHEMES_DIR}")
+if (CMAKE_BUILD_TYPE MATCHES Debug)
+    # Debug 兜底：系统目录无可用配置时回退工程自带数据目录
+    add_definitions(-DSOURCE_DATA_DIR="${CMAKE_SOURCE_DIR}/src/terminalwidget/data")
+endif ()
+list(APPEND DTNG_CPP_FILES
+    src/terminalwidget/dterminaldriver.cpp
+    src/terminalwidget/dterminalwidget.cpp
+    src/terminalwidget/dterminalutil.cpp
+    src/terminalwidget/dterminalhistory.cpp
+    src/terminalwidget/dtextfilter.cpp
+    src/terminalwidget/dterminalscreen.cpp
+    src/terminalwidget/dkeyboardtranslator.cpp
+    src/terminalwidget/dterminalparser.cpp
+    src/terminalwidget/dterminalpty.cpp
+    src/terminalwidget/dshellsession.cpp
+    src/terminalwidget/dencodingdetector.cpp
+    src/terminalwidget/dcolorscheme.cpp
+    src/terminalwidget/dhistorysearch.cpp
+    src/terminalwidget/dterminalview.cpp
+)
+list(APPEND DTNG_HEADER_FILES
+    src/terminalwidget/dterminaldriver.h
+    src/terminalwidget/dterminalwidget.h
+    src/terminalwidget/dterminalutil.h
+    src/terminalwidget/dterminalhistory.h
+    src/terminalwidget/dtextfilter.h
+    src/terminalwidget/dterminalscreen.h
+    src/terminalwidget/dkeyboardtranslator.h
+    src/terminalwidget/dterminalparser.h
+    src/terminalwidget/dterminalpty.h
+    src/terminalwidget/dshellsession.h
+    src/terminalwidget/dencodingdetector.h
+    src/terminalwidget/dcolorscheme.h
+    src/terminalwidget/dhistorysearch.h
+    src/terminalwidget/dterminalview.h
+)
+
 set (DTNG_QRC_FILES
     src/assets/resources.qrc
 )
-
-if (HAVE_LAYER_SHELL)
-    list(APPEND DTNG_CPP_FILES
-        src/waylandlayershell/layershellwindow.cpp
-        src/waylandlayershell/qwaylandlayershellintegration_p.cpp
-        src/waylandlayershell/qwaylandlayershellsurface_p.cpp
-        src/waylandlayershell/quakelayershell.cpp
-        src/waylandlayershell/treelandlayershellextension.cpp
-    )
-    list(APPEND DTNG_HEADER_FILES
-        src/waylandlayershell/layershellwindow.h
-        src/waylandlayershell/qwaylandlayershellintegration_p.h
-        src/waylandlayershell/qwaylandlayershellsurface_p.h
-        src/waylandlayershell/quakelayershell.h
-        src/waylandlayershell/treelandlayershellextension.h
-    )
-endif()
 
 # Program
 set (EXE_NAME deepin-terminal)
@@ -311,28 +319,10 @@ target_include_directories(${EXE_NAME}
     ${XCB_EWMH_INCLUDE_DIRS}
 )
 
-target_link_libraries (deepin-terminal ${LINK_LIBS} terminalwidget${QT_DESIRED_VERSION})
-
-if (HAVE_LAYER_SHELL)
-    target_compile_definitions(deepin-terminal PRIVATE TERMINAL_HAVE_LAYER_SHELL)
-    target_include_directories(deepin-terminal PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/waylandlayershell)
-    target_link_libraries(deepin-terminal
-        Qt6::WaylandClientPrivate
-        Qt6::GuiPrivate)
-
-    set(LAYER_SHELL_PROTOCOLS
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/waylandlayershell/protocol/wlr-layer-shell-unstable-v1.xml
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/waylandlayershell/protocol/treeland-layer-shell-extension-unstable-v1.xml
-        ${WAYLAND_PROTOCOLS_DATADIR}/stable/xdg-shell/xdg-shell.xml)
-    qt_generate_wayland_protocol_client_sources(${EXE_NAME} FILES ${LAYER_SHELL_PROTOCOLS})
-endif()
+target_link_libraries (deepin-terminal ${LINK_LIBS})
+target_link_libraries (deepin-terminal ICU::uc ICU::i18n chardet uchardet)
 
 # Install settings
-
-if (CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-    set(CMAKE_INSTALL_PREFIX /usr)
-endif ()
 
 # Installation
 
@@ -349,6 +339,18 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/deepin-terminal
         PERMISSIONS OWNER_READ OWNER_EXECUTE
         GROUP_READ GROUP_EXECUTE
         WORLD_READ WORLD_EXECUTE)
+
+# 终端组件数据资源（键盘布局/配色）
+install(DIRECTORY
+    src/terminalwidget/data/keytabs/
+    DESTINATION "${KB_LAYOUT_DIR}"
+    FILES_MATCHING PATTERN "*.keytab"
+)
+install(DIRECTORY
+    src/terminalwidget/data/schemes/
+    DESTINATION "${COLORSCHEMES_DIR}"
+    FILES_MATCHING PATTERN "*.colorscheme"
+)
 
 # translation files
 TRANSLATION_GENERATE(QM_FILES ${CMAKE_SOURCE_DIR}/translations)
