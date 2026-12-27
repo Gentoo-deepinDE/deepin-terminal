@@ -1444,6 +1444,20 @@ void DTerminalParser::processToken(int token, wchar_t p, int q)
         setImageSize(p /*lines*/, q /*columns*/);
         emit imageResizeRequest(QSize(q, p));
         break;
+    case makeToken(TokenCsiParam, 't', 14): { // report text area size in pixels
+        int cw=8,ch=16; if (auto *v=currentScreen()->view()){ if(v->fontWidth()>0) cw=v->fontWidth(); if(v->fontHeight()>0) ch=v->fontHeight(); }
+        char tmp[64]; const int n=snprintf(tmp,sizeof(tmp),"\033[4;%d;%dt", ch*currentScreen()->lineCount(), cw*currentScreen()->columnCount());
+        if(n>0) emit sendString(tmp, qMin(n,(int)sizeof(tmp)-1));
+        break; }
+    case makeToken(TokenCsiParam, 't', 16): { // report cell size in pixels
+        int cw=8,ch=16; if (auto *v=currentScreen()->view()){ if(v->fontWidth()>0) cw=v->fontWidth(); if(v->fontHeight()>0) ch=v->fontHeight(); }
+        char tmp[64]; const int n=snprintf(tmp,sizeof(tmp),"\033[6;%d;%dt", ch, cw);
+        if(n>0) emit sendString(tmp, qMin(n,(int)sizeof(tmp)-1));
+        break; }
+    case makeToken(TokenCsiParam, 't', 18): { // report text area in chars
+        char tmp[64]; const int n=snprintf(tmp,sizeof(tmp),"\033[8;%d;%dt", currentScreen()->lineCount(), currentScreen()->columnCount());
+        if(n>0) emit sendString(tmp, qMin(n,(int)sizeof(tmp)-1));
+        break; }
     case makeToken(TokenCsiParam, 't', 28):
         emit changeTabTextColorRequest(p);
         break;
@@ -2025,7 +2039,7 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
     } else if (action == QStringLiteral("p")) {
         // placement of already-transmitted image - not fully supported
         if (!quiet) sendGraphicsReply(QStringLiteral("i=%1").arg(keys.value(QStringLiteral("i"))), QStringLiteral("ENOENT"));
-    } else if (action == QStringLiteral("d") || action == QStringLiteral("q")) {
+    } else if (action == QStringLiteral("q")) {
         if (!quiet) sendGraphicsReply(QStringLiteral("i=%1").arg(keys.value(QStringLiteral("i"))), QString());
     } else {
         if (!quiet) sendGraphicsReply(QStringLiteral("i=%1").arg(keys.value(QStringLiteral("i"))), QStringLiteral("ENOSUP"));
