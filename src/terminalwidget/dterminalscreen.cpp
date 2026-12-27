@@ -1490,10 +1490,16 @@ void DTerminalScreen::addPlacement(QPixmap pixmap,
         row = m_cursorRow;
     if (col == -1)
         col = m_cursorColumn;
-    if (rows == -1)
+    if (rows <= 0)
         rows = (pixmap.height() + cellHeight - 1) / cellHeight;
-    if (cols == -1)
+    if (cols <= 0)
         cols = (pixmap.width() + cellWidth - 1) / cellWidth;
+    // Constrain to terminal width when not explicitly sized
+    if (cols > m_columnCount && m_columnCount > 0) {
+        const double scale = double(m_columnCount) / double(cols);
+        cols = m_columnCount;
+        rows = qMax(1, int(std::ceil(rows * scale)));
+    }
 
     std::unique_ptr<DTerminalGraphicsPlacement> p(new DTerminalGraphicsPlacement);
     p->pixmap = pixmap;
