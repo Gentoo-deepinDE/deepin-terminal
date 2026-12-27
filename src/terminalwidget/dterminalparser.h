@@ -319,10 +319,10 @@ private:
     int _sixelCurrentColor = 0;
     int _sixelCurrentX = 0;
     int _sixelVerticalPosition = 0;
-    bool _sixelPrefix = false;
-    QVector<int> _sixelParams;
+    uint8_t _sixelPrefix = 0;
+    QByteArray _sixelParams;
     bool _sixelHasPixels = false;
-    int _sixelAspect = 1;
+    QPair<int,int> _sixelAspect = {1,1};
 
 
     QString m_osc52Data;

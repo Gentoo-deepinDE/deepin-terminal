@@ -1943,6 +1943,7 @@ int DTerminalParser::getFreeGraphicsImageId()
     return id;
 }
 
+
 void DTerminalParser::addSixelImage(const QImage &img, int rows, int cols, int moveCursor)
 {
     if (img.isNull())
@@ -1961,18 +1962,19 @@ void DTerminalParser::handleApcChar(wchar_t cc)
 {
     if (m_apcEsc) {
         m_apcEsc = false;
-        if (cc == '\\') {
-            finishApc();
-            return;
-        }
+        if (cc == '\\') { finishApc(); return; }
         if (m_apcBuffer.size() > 64 * 1024 * 1024) { abortApc(); return; }
         m_apcBuffer.append(char(27));
         m_apcBuffer.append(char(cc));
         return;
     }
     if (cc == 27) { m_apcEsc = true; return; }
-    if (m_apcBuffer.size() > 64 * 1024 * 1024) { abortApc(); return; }
-    m_apcBuffer.append(char(cc));
+    if (cc == 0x9c) { finishApc(); return; }
+    if (cc == 0x18 || cc == 0x1a) { abortApc(); return; }
+    if (cc >= 0x20 && cc <= 0x7e) {
+        if (m_apcBuffer.size() > 64 * 1024 * 1024) { abortApc(); return; }
+        m_apcBuffer.append(char(cc));
+    }
 }
 
 void DTerminalParser::abortApc() { m_apcInProgress = false; m_apcEsc = false; m_apcBuffer.clear(); m_kittySavedKeys.clear(); m_kittyImageData.clear(); }
@@ -1980,10 +1982,10 @@ void DTerminalParser::abortApc() { m_apcInProgress = false; m_apcEsc = false; m_
 void DTerminalParser::finishApc()
 {
     m_apcInProgress = false; m_apcEsc = false;
-    if (m_apcBuffer.startsWith("G")) {
-        processGraphicsToken(m_apcBuffer.mid(1));
-    }
+    const QByteArray payload = m_apcBuffer;
     m_apcBuffer.clear();
+    if (payload.startsWith('G'))
+        processGraphicsToken(payload.mid(1));
 }
 
 static QMap<QString, QString> parseKittyKeys(const QByteArray &control)
@@ -2004,21 +2006,17 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
     QByteArray control = sep >= 0 ? payload.left(sep) : payload;
     QByteArray data = sep >= 0 ? payload.mid(sep + 1) : QByteArray();
     QMap<QString, QString> keys = parseKittyKeys(control);
-    // merge saved keys for chunking
     for (auto it = m_kittySavedKeys.cbegin(); it != m_kittySavedKeys.cend(); ++it)
         if (!keys.contains(it.key())) keys.insert(it.key(), it.value());
     const QString action = keys.value(QStringLiteral("a"), QStringLiteral("t"));
     const bool quiet = keys.value(QStringLiteral("q")).toInt() == 2;
-
-    // Only support direct transmission display (t=d or t=s) with f=100/24/32 minimally.
     if (action == QStringLiteral("d") || action == QStringLiteral("t") || action == QStringLiteral("T")) {
         m_kittyImageData += QByteArray::fromBase64(data);
         const bool more = keys.value(QStringLiteral("m")).toInt() == 1;
         if (more) { m_kittySavedKeys = keys; return; }
         QByteArray imgData = m_kittyImageData;
         m_kittyImageData.clear(); m_kittySavedKeys.clear();
-        QImage img;
-        img.loadFromData(imgData);
+        QImage img; img.loadFromData(imgData);
         if (img.isNull()) { if (!quiet) sendGraphicsReply(QStringLiteral("i=%1").arg(keys.value(QStringLiteral("i"))), QStringLiteral("ENOENT")); return; }
         int rows = keys.value(QStringLiteral("r")).toInt();
         int cols = keys.value(QStringLiteral("c")).toInt();
@@ -2030,14 +2028,12 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
                                                      true, moveCursor, false,
                                                      keys.value(QStringLiteral("z")).toInt(),
                                                      keys.value(QStringLiteral("i")).toInt(),
-                                                     0,
-                                                     1.0,
+                                                     0, 1.0,
                                                      keys.value(QStringLiteral("X")).toInt(),
                                                      keys.value(QStringLiteral("Y")).toInt());
         if (!quiet) sendGraphicsReply(QStringLiteral("i=%1").arg(keys.value(QStringLiteral("i"))), QString());
         return;
     } else if (action == QStringLiteral("p")) {
-        // placement of already-transmitted image - not fully supported
         if (!quiet) sendGraphicsReply(QStringLiteral("i=%1").arg(keys.value(QStringLiteral("i"))), QStringLiteral("ENOENT"));
     } else if (action == QStringLiteral("q")) {
         if (!quiet) sendGraphicsReply(QStringLiteral("i=%1").arg(keys.value(QStringLiteral("i"))), QString());
@@ -2046,31 +2042,148 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
     }
 }
 
-// Sixel/DCS (minimal compile-safe stubs; full Sixel parsing can be expanded)
+// --- Sixel ---
+
+void DTerminalParser::sixelBegin(int width, int height)
+{
+    if (width <= 0 || height <= 0) return;
+    width = qMin(width, MAX_IMAGE_DIM);
+    height = qMin(height, MAX_IMAGE_DIM);
+    _sixelActualSize = QSize(width, height);
+    const int charactersHeight = height / 6 + 1;
+    m_sixelImage = QImage(width, charactersHeight * 6 + 1, QImage::Format_Indexed8);
+    if (m_sixelImage.isNull()) { m_sixelStarted = false; return; }
+    m_sixelImage.setColorCount(MAX_SIXEL_COLORS);
+    for (int i = 0; i < MAX_SIXEL_COLORS; ++i) m_sixelImage.setColor(i, qRgba(0,0,0,0));
+    m_sixelImage.fill(0);
+    static const char *initialColors[16] = {
+        "#000000","#3333CC","#CC2323","#33CC33","#CC33CC","#33CCCC","#CCCC33","#777777",
+        "#444444","#565699","#994444","#569956","#995699","#569999","#999956","#CCCCCC"};
+    for (int i=0;i<16;++i) m_sixelImage.setColor(i, QColor(initialColors[i]).rgba());
+    m_sixelImage.setColor(0, qRgba(0,0,0,0));
+    _sixelCurrentColor = 3; _sixelCurrentX = 0; _sixelVerticalPosition = 0; _sixelPrefix = 0; _sixelParams.clear(); _sixelHasPixels = false; m_sixelStarted = true;
+}
+
+void DTerminalParser::sixelAbort() { m_sixelStarted=false; _sixelHasPixels=false; m_sixelImage=QImage(); _sixelPrefix=0; _sixelParams.clear(); }
+void DTerminalParser::sixelFinish()
+{
+    if (!m_sixelStarted) { m_sixelImage = QImage(); return; }
+    m_sixelStarted = false; _sixelPrefix = 0; _sixelParams.clear();
+    const int w = qMin(_sixelActualSize.width(), m_sixelImage.width());
+    const int h = qMin(_sixelActualSize.height(), m_sixelImage.height());
+    if (w <= 0 || h <= 0 || m_sixelImage.isNull()) { m_sixelImage = QImage(); return; }
+    QImage cropped = m_sixelImage.copy(0,0,w,h); m_sixelImage = QImage();
+    if (cropped.isNull()) return;
+    QPixmap pixmap = QPixmap::fromImage(cropped.convertToFormat(QImage::Format_ARGB32));
+    if (pixmap.isNull()) return;
+    if (_sixelAspect.first != _sixelAspect.second && _sixelAspect.second > 0) {
+        const int scaledHeight = qMax(1, pixmap.height() * _sixelAspect.first / _sixelAspect.second);
+        pixmap = pixmap.scaled(pixmap.width(), scaledHeight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+    const int col = m_sixelScrolling ? m_screen[m_currentScreenIndex]->cursorColumn() : 0;
+    const int row = m_sixelScrolling ? m_screen[m_currentScreenIndex]->cursorRow() : 0;
+    int rows = -1, cols = -1;
+    m_screen[m_currentScreenIndex]->addPlacement(pixmap, rows, cols, row, col, DTerminalGraphicsPlacement::Sixel, m_sixelScrolling, m_sixelScrolling ? 2 : 0, false, -1000);
+}
+
+void DTerminalParser::sixelSetColorRGB(int index, int red, int green, int blue)
+{
+    if (index < 0 || index >= MAX_SIXEL_COLORS || m_sixelImage.isNull()) return;
+    red = qBound(0,red,100)*255/100; green=qBound(0,green,100)*255/100; blue=qBound(0,blue,100)*255/100;
+    m_sixelImage.setColor(index, qRgba(red,green,blue,255)); _sixelCurrentColor = index;
+}
+
+void DTerminalParser::sixelSetColorHSL(int index, int hue, int saturation, int value)
+{
+    if (index < 0 || index >= MAX_SIXEL_COLORS || m_sixelImage.isNull()) return;
+    hue = (qBound(0,hue,360)+240)%360; saturation=qBound(0,saturation,100)*255/100; value=qBound(0,value,100)*255/100;
+    m_sixelImage.setColor(index, QColor::fromHsl(hue,saturation,value).rgb()); _sixelCurrentColor=index;
+}
+
+void DTerminalParser::sixelAddChar(uint8_t character, int repeat)
+{
+    if (!m_sixelStarted || m_sixelImage.isNull()) return;
+    _sixelHasPixels = true;
+    if (character == '\r') { _sixelCurrentX = 0; return; }
+    if (character == '\n') { ++_sixelVerticalPosition; return; }
+    character -= '?';
+    const int top = _sixelVerticalPosition * 6;
+    const int bottom = (_sixelVerticalPosition + 1) * 6;
+    if (bottom > MAX_IMAGE_DIM) return;
+    if (_sixelCurrentX >= MAX_IMAGE_DIM) return;
+    repeat = qBound(1, repeat, MAX_IMAGE_DIM - _sixelCurrentX);
+    if (bottom > m_sixelImage.height() || _sixelCurrentX + repeat > m_sixelImage.width()) {
+        const int newWidth = qMin(MAX_IMAGE_DIM, qMax(_sixelCurrentX + repeat, m_sixelImage.width() + 255));
+        int newHeight = qMin(MAX_IMAGE_DIM, qMax(bottom, m_sixelImage.height() + 255));
+        newHeight = ((newHeight + 5) / 6) * 6 + 1; newHeight = qMin(newHeight, MAX_IMAGE_DIM);
+        if (newWidth != m_sixelImage.width() || newHeight != m_sixelImage.height()) m_sixelImage = m_sixelImage.copy(0,0,newWidth,newHeight);
+        if (m_sixelImage.isNull()) { m_sixelStarted=false; return; }
+    }
+    const ptrdiff_t bpl = m_sixelImage.bytesPerLine();
+    uchar *data = m_sixelImage.bits() + top * bpl + _sixelCurrentX;
+    const uint8_t c = character; const uint8_t col = static_cast<uint8_t>(_sixelCurrentColor);
+    auto put=[&](int bit){ if (c & (1<<bit)) memset(&data[bit*bpl], col, repeat); };
+    if (c & 1) memset(&data[0*bpl], col, repeat);
+    if (c & 2) memset(&data[1*bpl], col, repeat);
+    if (c & 4) memset(&data[2*bpl], col, repeat);
+    if (c & 8) memset(&data[3*bpl], col, repeat);
+    if (c & 16) memset(&data[4*bpl], col, repeat);
+    if (c & 32) memset(&data[5*bpl], col, repeat);
+    _sixelCurrentX += repeat;
+    if (_sixelCurrentX > _sixelActualSize.width()) _sixelActualSize.setWidth(_sixelCurrentX);
+    if (bottom > _sixelActualSize.height()) _sixelActualSize.setHeight(bottom);
+}
+
+void DTerminalParser::processSixelByte(uint8_t cc)
+{
+    if (!m_sixelStarted) sixelBegin(1024, 768);
+    if (_sixelPrefix != 0) {
+        if ((_sixelPrefix == 1 || _sixelPrefix == 3)) {
+            if ((cc >= '0' && cc <= '9') || cc == ';') { if (_sixelParams.size() < 64) _sixelParams.append(char(cc)); return; }
+            const QVector<int> p = parseSixelParams(_sixelParams);
+            _sixelParams.clear(); const bool prefix=_sixelPrefix; _sixelPrefix=0;
+            if (prefix == 1) {
+                if (p.size() >= 5) { const int index=p[0], cs=p[1]; if (cs==2) sixelSetColorRGB(index,p[2],p[3],p[4]); else if (cs==1) sixelSetColorHSL(index,p[2],p[4],p[3]); }
+                else if (p.size()==1) { if (p[0]>=0 && p[0]<MAX_SIXEL_COLORS) _sixelCurrentColor = static_cast<uint8_t>(p[0]); }
+            } else {
+                if (p.size()>=2 && p[0]>0 && p[1]>0) _sixelAspect = qMakePair(p[0],p[1]);
+                if (p.size()>=4 && p[2]>0 && p[3]>0) { if(!_sixelHasPixels) sixelBegin(p[2],p[3]); else _sixelActualSize = QSize(qMin(p[2],m_sixelImage.width()), qMin(p[3],m_sixelImage.height())); }
+            }
+        } else if (_sixelPrefix == 2) {
+            if (cc >= '0' && cc <= '9') { if (_sixelParams.size() < 16) _sixelParams.append(char(cc)); return; }
+            int repeat=0; for(int i=0;i<_sixelParams.size();++i){ const char c=_sixelParams.at(i); if(c>='0'&&c<='9') repeat=qMin(repeat*10+(c-'0'), MAX_IMAGE_DIM);} if(repeat<1) repeat=1; _sixelParams.clear(); _sixelPrefix=0;
+            if (cc >= '?' && cc <= '~') { sixelAddChar(cc, repeat); return; }
+        }
+    }
+    if (cc >= '?' && cc <= '~') { sixelAddChar(cc, 1); return; }
+    switch (cc) {
+    case '$': _sixelCurrentX=0; break;
+    case '-': _sixelCurrentX=0; ++_sixelVerticalPosition; break;
+    case '#': _sixelPrefix=1; _sixelParams.clear(); break;
+    case '!': _sixelPrefix=2; _sixelParams.clear(); break;
+    case '"': _sixelPrefix=3; _sixelParams.clear(); break;
+    default: break;
+    }
+}
+
 void DTerminalParser::handleDcsChar(wchar_t cc)
 {
     if (m_dcsEsc) {
         m_dcsEsc = false;
         if (cc == '\\') { finishDcs(); return; }
-        // ignore content
-        return;
+        m_dcsIgnore = true; return;
     }
     if (cc == 27) { m_dcsEsc = true; return; }
+    if (cc == 0x9c) { finishDcs(); return; }
+    if (cc == 0x18 || cc == 0x1a) { abortDcs(); return; }
+    if (m_dcsIgnore) return;
     if (!m_dcsSixel) {
-        m_dcsHeader.append(QChar(cc).toLatin1());
-        if (cc == 'q') { m_dcsSixel = true; /* stub: ignore sixel body for now */ }
-        if (m_dcsHeader.size() > 32 && !m_dcsSixel) { abortDcs(); }
-        return;
+        if (cc == 'q') { m_dcsSixel = true; sixelBegin(1024, 768); return; }
+        if (cc >= 0x20 && cc <= 0x3f && m_dcsHeader.size() < 64) { m_dcsHeader.append(char(cc)); return; }
+        m_dcsIgnore = true; return;
     }
-    // Sixel body ignored in minimal stub
+    if (cc >= 0 && cc <= 0xff) processSixelByte(static_cast<uint8_t>(cc));
 }
-void DTerminalParser::abortDcs() { m_dcsInProgress=false; m_dcsEsc=false; m_dcsIgnore=false; m_dcsSixel=false; m_dcsHeader.clear(); m_sixelImage=QImage(); }
-void DTerminalParser::finishDcs() { m_dcsInProgress=false; m_dcsEsc=false; /* no-op stub */ m_dcsHeader.clear(); m_sixelImage=QImage(); }
-void DTerminalParser::sixelBegin(int,int) {}
-void DTerminalParser::sixelAbort() {}
-void DTerminalParser::sixelFinish() {}
-void DTerminalParser::sixelSetColorRGB(int,int,int,int) {}
-void DTerminalParser::sixelSetColorHSL(int,int,int,int) {}
-void DTerminalParser::sixelAddChar(uint8_t,int) {}
-void DTerminalParser::processSixelByte(uint8_t) {}
+void DTerminalParser::abortDcs() { if (m_dcsSixel) sixelAbort(); m_dcsInProgress=false; m_dcsEsc=false; m_dcsIgnore=false; m_dcsSixel=false; m_dcsHeader.clear(); }
+void DTerminalParser::finishDcs() { if (m_dcsSixel) sixelFinish(); m_dcsInProgress=false; m_dcsEsc=false; m_dcsIgnore=false; m_dcsSixel=false; m_dcsHeader.clear(); }
 
