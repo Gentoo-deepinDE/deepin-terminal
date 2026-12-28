@@ -1666,9 +1666,19 @@ void DTerminalView::mouseMoveEvent(QMouseEvent *event)
         update(m_mouseOverSpotArea | previousHotspotArea);
     }
 
-    // 程序接管鼠标时的移动上报
-    if (m_usesMouse && !(event->buttons() & Qt::LeftButton)) {
-        emit mouseEvent(3, charColumn + 1,
+    // 程序接管鼠标时的移动上报（与旧版 TerminalDisplay 一致：
+    // 按当前按下的按键编码，无按键移动不上报，Shift 覆盖为本地选择）
+    if (m_usesMouse && !(event->modifiers() & Qt::ShiftModifier)) {
+        if (event->buttons() == Qt::NoButton)
+            return;
+        int button = 3;
+        if (event->buttons() & Qt::LeftButton)
+            button = 0;
+        if (event->buttons() & Qt::MiddleButton)
+            button = 1;
+        if (event->buttons() & Qt::RightButton)
+            button = 2;
+        emit mouseEvent(button, charColumn + 1,
                         charLine + 1 + m_scrollBar->value() - m_scrollBar->maximum(), 1);
         return;
     }
@@ -1716,7 +1726,7 @@ void DTerminalView::mouseReleaseEvent(QMouseEvent *event)
         int charLine = 0, charColumn = 0;
         getCharacterPosition(event->pos(), charLine, charColumn);
 
-        if (m_usesMouse) {
+        if (m_usesMouse && !(event->modifiers() & Qt::ShiftModifier)) {
             emit mouseEvent(0, charColumn + 1,
                             charLine + 1 + m_scrollBar->value() - m_scrollBar->maximum(), 2);
         }
@@ -1727,6 +1737,13 @@ void DTerminalView::mouseReleaseEvent(QMouseEvent *event)
         m_selectionState = 0;
         m_wordSelectionMode = false;
         m_lineSelectionMode = false;
+    } else if ((event->button() == Qt::RightButton || event->button() == Qt::MiddleButton)
+               && m_usesMouse && !(event->modifiers() & Qt::ShiftModifier)) {
+        int charLine = 0, charColumn = 0;
+        getCharacterPosition(event->pos(), charLine, charColumn);
+        emit mouseEvent(event->button() == Qt::RightButton ? 2 : 1,
+                        charColumn + 1,
+                        charLine + 1 + m_scrollBar->value() - m_scrollBar->maximum(), 2);
     }
 }
 
