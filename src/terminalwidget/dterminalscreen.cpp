@@ -269,6 +269,9 @@ void DTerminalScreen::clearToBeginOfScreen()
 void DTerminalScreen::clearEntireScreen()
 {
     clearRange(cellIndex(0, 0), cellIndex(m_columnCount - 1, m_lineCount - 1), ' ');
+    // 全屏清空时连同所有图像 placement 一起清除，避免旧图残留/叠图
+    m_graphicsPlacements.clear();
+    m_hasGraphics = false;
 }
 
 void DTerminalScreen::helpAlign()
