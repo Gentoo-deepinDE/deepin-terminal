@@ -1447,7 +1447,9 @@ void DTerminalScreen::eraseBlock(int y, int x, int height, int width)
     if (x > endCol || y > endRow)
         return;
 
-    const DTerminalChar chr(' ', StylePlain, DTerminalCellColor(), DTerminalCellColor());
+    const DTerminalChar chr(' ', StylePlain,
+                            DTerminalCellColor(ColorSpaceDefault, kDefaultForeIndex),
+                            DTerminalCellColor(ColorSpaceDefault, kDefaultBackIndex));
     for (int row = y; row <= endRow; ++row) {
         if (row < 0 || row >= m_lines.size())
             continue;

@@ -1785,6 +1785,12 @@ void DTerminalView::wheelEvent(QWheelEvent *event)
         return;
     }
 
+    // Ctrl + 滚轮由上层 TermWidget 处理字体缩放
+    if (event->modifiers() == Qt::ControlModifier) {
+        event->ignore();
+        return;
+    }
+
     // 滚轮滚动时初始化键盘选择状态
     initKeyboardSelection();
 

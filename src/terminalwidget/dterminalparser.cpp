@@ -1013,6 +1013,7 @@ void DTerminalParser::setParserMode(DTerminalParserMode mode)
         break;
     case ParserModeAppScreen:
         m_screen[1]->clearSelection();
+        m_screen[1]->delPlacements(1);
         activateScreen(1);
         break;
     default:
@@ -2085,7 +2086,7 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
 
         int rows = keys.value(QStringLiteral("r")).toInt();
         int cols = keys.value(QStringLiteral("c")).toInt();
-        const int moveCursor = keys.value(QStringLiteral("C"), QStringLiteral("0")).toInt() == 1 ? 0 : 2;
+        const int moveCursor = keys.value(QStringLiteral("C"), QStringLiteral("0")).toInt() == 1 ? 2 : 0;
         m_screen[m_currentScreenIndex]->addPlacement(QPixmap::fromImage(img), rows, cols,
                                                      m_screen[m_currentScreenIndex]->cursorRow(),
                                                      m_screen[m_currentScreenIndex]->cursorColumn(),
