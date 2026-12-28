@@ -240,7 +240,7 @@ private:
 
     void clearRange(int from, int to, char fillChar, bool resetLineFlags = true);
     void moveRange(int dest, int sourceBegin, int sourceEnd);
-    void scrollUpFrom(int from, int n);
+    void scrollUpFrom(int from, int n, bool anchorAdvance = false);
     void scrollDownFrom(int from, int n);
     void eraseBlock(int y, int x, int height, int width);
     void addPlacement(std::unique_ptr<DTerminalGraphicsPlacement> &placement);

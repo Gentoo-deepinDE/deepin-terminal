@@ -581,7 +581,6 @@ void DTerminalView::setVTFont(const QFont &font)
 
     QFont adjusted = font;
     adjusted.setKerning(false);
-    adjusted.setFixedPitch(true);
     // 强制 full hinting 让字形步进取整为整数像素。slight hinting 下 advance 是小数（如 13.8px），
     // 与 REPCHAR 平均取整出的格宽必有残差，整行连续排布时逐字漂移；
     // 选中反色把行切成多段后，各段按 col*格宽 重新锚定，文本会在选中
@@ -829,6 +828,7 @@ void DTerminalView::drawGraphics(QPainter &painter, const QRect &rect, bool abov
 
     painter.save();
     painter.setClipRect(clipRect.adjusted(-2, -2, 2, 2));
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
     const qreal savedOpacity = painter.opacity();
     for (unsigned int i = 0;; ++i) {
         DTerminalGraphicsPlacement *p = m_screen->getGraphicsPlacement(i);
@@ -916,33 +916,20 @@ void DTerminalView::drawCharacters(QPainter &painter, const QRect &rect,
     // 线绘字符自绘
     if (m_drawLineChars && isLineCharString(text)) {
         drawLineCharString(painter, rect.x(), rect.y(), text, style);
-    } else if (m_bidiEnabled) {
-        painter.drawText(rect, Qt::AlignBottom | Qt::AlignLeft, text);
-    } else if (!(style.style & StyleExtended)
-               && QFontMetrics(painter.font()).horizontalAdvance(text) != rect.width()) {
-        // 兜底：字形步进与格宽不一致时（个别字体/字号下 full hinting
-        // 仍不取整，或同段内各字符 advance 不均），整段自然流动会相对
-        // 格栅漂移，且选区切段后各段按 col*格宽 重新锚定，文本在选中
-        // 瞬间跳位、选区边界空隙忽宽忽窄。改为逐码点按自身占格数定位，
-        // 与选区/光标/命中测试永远同栅。注意矩形必须给足码点的占格宽度
-        // （drawText 会裁剪到矩形，宽字符画进 1 格宽矩形会缺右半）；
-        // 扩展字符序列需按字形自然排布，不走此路径
-        const QVector<uint> codePoints = text.toUcs4();
-        int cellOffset = 0;
-        for (int i = 0; i < codePoints.size(); ++i) {
-            const uint codePoint = codePoints[i];
-            const int cells = qMax(1, DCharWidth::cellWidth(codePoint));
-            const QString glyph = codePoint <= 0xFFFF
-                    ? QString(QChar(codePoint)) : QString::fromUcs4(&codePoint, 1);
-            painter.drawText(QRect(rect.x() + cellOffset * m_fontWidth, rect.y(),
-                                   cells * m_fontWidth, rect.height()),
-                             Qt::AlignBottom | Qt::AlignLeft, QChar(0x202D) + glyph);
-            cellOffset += cells;
-        }
     } else {
-        // 终端无 RTL 布局用例：默认强制 LTR，
-        // 但仍允许 RTL 字符按自身方向成形
-        painter.drawText(rect, Qt::AlignBottom | Qt::AlignLeft, QChar(0x202D) + text);
+        // Force using LTR as the document layout for the terminal area, because
+        // there is no use cases for RTL emulator and RTL terminal application.
+        // This still allows RTL characters to be rendered in the RTL way.
+        painter.setLayoutDirection(Qt::LeftToRight);
+        if (m_bidiEnabled) {
+            painter.drawText(QPointF(rect.x(), rect.y() + m_fontAscent), text);
+        } else {
+            // 整段交给 Qt 排布：Nerd Font 等回退字形可能宽于单格，
+            // 逐码点裁剪会被格宽截断；自然排布与旧版 TerminalDisplay 一致
+            QRectF drawRect(rect.topLeft(), rect.size());
+            drawRect.setHeight(rect.height() + m_drawTextAdditionHeight);
+            painter.drawText(drawRect, Qt::AlignBottom, QChar(0x202D) + text);
+        }
     }
 }
 

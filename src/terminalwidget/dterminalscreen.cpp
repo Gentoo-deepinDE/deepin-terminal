@@ -269,9 +269,6 @@ void DTerminalScreen::clearToBeginOfScreen()
 void DTerminalScreen::clearEntireScreen()
 {
     clearRange(cellIndex(0, 0), cellIndex(m_columnCount - 1, m_lineCount - 1), ' ');
-    // 全屏清空时连同所有图像 placement 一起清除，避免旧图残留/叠图
-    m_graphicsPlacements.clear();
-    m_hasGraphics = false;
 }
 
 void DTerminalScreen::helpAlign()
@@ -579,12 +576,13 @@ void DTerminalScreen::scrollUp(int n)
 {
     if (n < 1)
         n = 1;
-    if (m_topMargin == 0)
+    const bool anchorAdvance = (m_topMargin == 0);
+    if (anchorAdvance)
         pushHistoryLine();  // 移入历史
-    scrollUpFrom(m_topMargin, n);
+    scrollUpFrom(m_topMargin, n, anchorAdvance);
 }
 
-void DTerminalScreen::scrollUpFrom(int from, int n)
+void DTerminalScreen::scrollUpFrom(int from, int n, bool anchorAdvance)
 {
     if (n <= 0)
         return;
@@ -596,8 +594,16 @@ void DTerminalScreen::scrollUpFrom(int from, int n)
     m_scrolledLines -= n;
     m_lastScrolledRegion = QRect(0, m_topMargin, m_columnCount - 1, m_bottomMargin - m_topMargin);
 
-    if (m_hasGraphics)
-        scrollPlacements(n);
+    if (m_hasGraphics) {
+        if (anchorAdvance) {
+            if (m_bottomMargin == m_lineCount - 1)
+                scrollPlacements(n);
+            else
+                scrollPlacements(n, INT64_MIN, m_bottomMargin);
+        } else {
+            scrollPlacements(n, from, m_bottomMargin);
+        }
+    }
 
     moveRange(cellIndex(0, from), cellIndex(0, from + n), cellIndex(m_columnCount, m_bottomMargin));
     clearRange(cellIndex(0, m_bottomMargin - n + 1), cellIndex(m_columnCount - 1, m_bottomMargin), ' ');
@@ -621,7 +627,7 @@ void DTerminalScreen::scrollDownFrom(int from, int n)
     if (from + n > m_bottomMargin)
         n = m_bottomMargin - from;
     if (m_hasGraphics)
-        scrollPlacements(-n);
+        scrollPlacements(-n, from, m_bottomMargin);
     moveRange(cellIndex(0, from + n), cellIndex(0, from), cellIndex(m_columnCount - 1, m_bottomMargin - n));
     clearRange(cellIndex(0, from), cellIndex(m_columnCount - 1, from + n - 1), ' ');
 }
@@ -1200,6 +1206,30 @@ void DTerminalScreen::resizeImage(int newLines, int newColumns)
     m_oldTotalLines = m_lineCount + historyLineCount();
     m_resizePending = true;
 
+    // Helper lambdas keeping image placements anchored while resizing/reflowing.
+    auto shiftAllPlacements = [this](int delta) {
+        if (!m_hasGraphics || delta == 0)
+            return;
+        for (auto &p : m_graphicsPlacements)
+            p->row += delta;
+    };
+    auto shiftScreenPlacementsDownFrom = [this](int fromRow) {
+        if (!m_hasGraphics)
+            return;
+        for (auto &p : m_graphicsPlacements) {
+            if (p->row >= fromRow)
+                p->row += 1;
+        }
+    };
+    auto shiftScreenPlacementsUpFrom = [this](int fromRow) {
+        if (!m_hasGraphics)
+            return;
+        for (auto &p : m_graphicsPlacements) {
+            if (p->row >= fromRow)
+                p->row -= 1;
+        }
+    };
+
     int cursorLine = this->cursorLine();
     const int oldCursorLine = (cursorLine == m_lineCount - 1 || cursorLine > newLines - 1)
             ? newLines - 1 : cursorLine;
@@ -1209,9 +1239,52 @@ void DTerminalScreen::resizeImage(int newLines, int newColumns)
             && m_history->lineCount() && m_history->maxLineCount()) {
         while (m_history->isWrappedLine(m_history->lineCount() - 1)) {
             pushFirstHistoryLine();
+            shiftAllPlacements(-1);
             cursorLine--;
         }
+        // History line numbers change when wrapped lines are reflowed. Map
+        // placement anchors through the reflow so images in scrollback stay
+        // attached to the same logical line.
+        const int oldHistLines = m_history->lineCount();
+        const bool mapPlacements = m_hasGraphics && oldHistLines > 0;
+        QVector<int> historyLineMap;
+        if (mapPlacements) {
+            historyLineMap.resize(oldHistLines);
+            const int reflowStart = qMax(0, oldHistLines - 20000);
+            for (int i = 0; i < reflowStart; ++i)
+                historyLineMap[i] = i;
+            int currentPos = reflowStart;
+            int newLineStart = reflowStart;
+            while (currentPos < oldHistLines) {
+                int groupEnd = currentPos;
+                int totalLength = m_history->lineLength(currentPos);
+                while (groupEnd < oldHistLines - 1 && m_history->isWrappedLine(groupEnd)) {
+                    ++groupEnd;
+                    totalLength += m_history->lineLength(groupEnd);
+                }
+                const int newLineCount = qMax(1, (totalLength + newColumns - 1) / newColumns);
+                int offset = 0;
+                for (int line = currentPos; line <= groupEnd; ++line) {
+                    const int clampedOffset = totalLength > 0 ? qMin(offset, totalLength - 1) : 0;
+                    historyLineMap[line] = newLineStart + qMin(newLineCount - 1, clampedOffset / newColumns);
+                    offset += m_history->lineLength(line);
+                }
+                newLineStart += newLineCount;
+                currentPos = groupEnd + 1;
+            }
+        }
         const int removedLines = m_history->reflow(newColumns);
+
+        if (mapPlacements) {
+            const int newHistLines = m_history->lineCount();
+            for (auto &placement : m_graphicsPlacements) {
+                if (placement->row >= 0)
+                    continue;
+                const int oldIndex = oldHistLines + placement->row;
+                if (oldIndex >= 0 && oldIndex < historyLineMap.size())
+                    placement->row = historyLineMap[oldIndex] - newHistLines;
+            }
+        }
 
         if (removedLines)
             m_urlExtractor.historyLinesRemoved(removedLines);
@@ -1240,6 +1313,7 @@ void DTerminalScreen::resizeImage(int newLines, int newColumns)
                 m_lines[currentPos].append(std::move(m_lines[currentPos + 1]));
                 m_lines.remove(currentPos + 1);
                 m_lineFlags.remove(currentPos);
+                shiftScreenPlacementsUpFrom(currentPos + 1);
                 cursorLine--;
                 continue;
             }
@@ -1256,6 +1330,7 @@ void DTerminalScreen::resizeImage(int newLines, int newColumns)
                 m_lineFlags.insert(currentPos + 1, m_lineFlags[currentPos]);
                 m_lines.insert(currentPos + 1, std::move(values));
                 m_lineFlags[currentPos] |= LineWrapped;
+                shiftScreenPlacementsDownFrom(currentPos + 1);
                 cursorLine++;
             }
             currentPos += 1;
@@ -1265,6 +1340,7 @@ void DTerminalScreen::resizeImage(int newLines, int newColumns)
     // 光标行超出新行数时把屏幕顶行压入历史
     while (cursorLine > newLines - 1) {
         pushFirstHistoryLine();
+        shiftAllPlacements(-1);
         cursorLine--;
     }
 
@@ -1281,6 +1357,7 @@ void DTerminalScreen::resizeImage(int newLines, int newColumns)
             m_lines.insert(0, histLine);
             m_lineFlags.insert(m_lineFlags.begin(), lineProperty);
             m_history->dropLastLine();
+            shiftAllPlacements(1);
             cursorLine++;
         }
     }
@@ -1299,6 +1376,20 @@ void DTerminalScreen::resizeImage(int newLines, int newColumns)
     setDefaultMargins();
     initTabStops();
     clearSelection();
+
+    if (m_hasGraphics) {
+        const int histMaxLines = m_history
+                ? (m_history->maxLineCount() > 0 ? m_history->maxLineCount() : m_history->lineCount())
+                : 0;
+        auto it = m_graphicsPlacements.begin();
+        while (it != m_graphicsPlacements.end()) {
+            if (it->get()->row + it->get()->rows < -histMaxLines)
+                it = m_graphicsPlacements.erase(it);
+            else
+                ++it;
+        }
+        m_hasGraphics = !m_graphicsPlacements.empty();
+    }
 }
 
 bool DTerminalScreen::consumeResizeFlag()
@@ -1525,19 +1616,21 @@ void DTerminalScreen::addPlacement(QPixmap pixmap,
         eraseBlock(row, col, rows, cols);
     addPlacement(p);
     const int needScroll = qBound(0, row + rows - m_lineCount, rows);
-    if (moveCursor && scrolling && needScroll > 0) {
-        int remaining = needScroll;
-        while (remaining > 0) {
-            scrollUp(qMin(remaining, m_lineCount));
-            if (!leaveText)
-                eraseBlock(qMax(0, m_lineCount - remaining - 1), col, remaining + 1, cols);
-            remaining -= m_lineCount;
-        }
+    const bool scrollToFit = moveCursor && scrolling && needScroll > 0;
+    if (scrollToFit) {
+        // Scroll one line at a time: each line must enter scrollback so
+        // placement rows and history line numbers stay in sync.
+        for (int i = 0; i < needScroll; ++i)
+            scrollUp(1);
+        if (!leaveText)
+            eraseBlock(qMax(0, m_lineCount - needScroll), col, needScroll, cols);
     }
     if (moveCursor) {
-        const int finalNeedScroll = qBound(0, row + rows - m_lineCount, rows);
-        if (rows - finalNeedScroll - 1 > 0)
-            cursorDown(rows - finalNeedScroll - 1);
+        // Kitty/iTerm leave the cursor on the last row of the placement (or
+        // the bottom row after scrolling the image into view), while Sixel
+        // with scrolling moves to the beginning of the following line.
+        const int finalRow = row - (scrollToFit ? needScroll : 0) + rows - 1;
+        m_cursorRow = qBound(0, finalRow, m_lineCount - 1);
         if (moveCursor == 2 || m_cursorColumn + cols >= m_columnCount) {
             toStartOfLine();
             newLine();
@@ -1577,11 +1670,15 @@ DTerminalGraphicsPlacement *DTerminalScreen::getGraphicsPlacement(unsigned int i
 
 void DTerminalScreen::scrollPlacements(int n, qint64 below, qint64 above)
 {
-    const int histMaxLines = m_history ? m_history->lineCount() : 0;
+    const int histMaxLines = m_history
+            ? (m_history->maxLineCount() > 0 ? m_history->maxLineCount() : m_history->lineCount())
+            : 0;
+    const bool allRows = (below == INT64_MAX);
     auto i = m_graphicsPlacements.begin();
     while (i != m_graphicsPlacements.end()) {
         DTerminalGraphicsPlacement *placement = i->get();
-        if ((placement->scrolling && below == INT64_MAX) || (placement->row > below && placement->row < above)) {
+        if (placement->scrolling
+                && (allRows || (placement->row >= below && placement->row <= above))) {
             placement->row -= n;
             if (placement->row + placement->rows < -histMaxLines) {
                 i = m_graphicsPlacements.erase(i);

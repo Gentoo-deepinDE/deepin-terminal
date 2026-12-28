@@ -2008,96 +2008,339 @@ static QMap<QString, QString> parseKittyKeys(const QByteArray &control)
 
 void DTerminalParser::processGraphicsToken(const QByteArray &payload)
 {
-    const int sep = payload.indexOf(';');
-    QByteArray control = sep >= 0 ? payload.left(sep) : payload;
-    QByteArray data = sep >= 0 ? payload.mid(sep + 1) : QByteArray();
-    QMap<QString, QString> keys = parseKittyKeys(control);
-    for (auto it = m_kittySavedKeys.cbegin(); it != m_kittySavedKeys.cend(); ++it)
-        if (!keys.contains(it.key())) keys.insert(it.key(), it.value());
-    const QString action = keys.value(QStringLiteral("a"), QStringLiteral("t"));
-    const bool quiet = keys.value(QStringLiteral("q")).toInt() == 2;
-    const QString imgId = keys.value(QStringLiteral("i"));
-    const QString replyParams = imgId.isEmpty() ? QString() : QStringLiteral("i=%1").arg(imgId);
+    int dataPos = payload.indexOf(';');
+    if (dataPos < 0)
+        dataPos = payload.size();
+    if (dataPos > 1024)
+        return;
+    const QByteArray control = payload.left(dataPos);
+    const QByteArray b64 = payload.size() > dataPos ? payload.mid(dataPos + 1) : QByteArray();
 
-    if (action == QStringLiteral("q")) {
-        if (!quiet) sendGraphicsReply(replyParams, QString());
+    const bool firstOfTransfer = m_kittySavedKeys.isEmpty();
+    QMap<QString, QString> keys;
+    if (firstOfTransfer) {
+        keys.insert(QStringLiteral("a"), QStringLiteral("t"));
+        keys.insert(QStringLiteral("t"), QStringLiteral("d"));
+        keys.insert(QStringLiteral("q"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("m"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("f"), QStringLiteral("32"));
+        keys.insert(QStringLiteral("i"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("I"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("o"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("X"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("Y"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("x"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("y"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("z"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("C"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("c"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("r"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("w"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("h"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("s"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("v"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("S"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("O"), QStringLiteral("0"));
+        keys.insert(QStringLiteral("A"), QStringLiteral("255"));
+        keys.insert(QStringLiteral("d"), QStringLiteral("a"));
+        keys.insert(QStringLiteral("p"), QStringLiteral("-1"));
+    } else {
+        keys = m_kittySavedKeys;
+    }
+    const QMap<QString, QString> parsed = parseKittyKeys(control);
+    for (auto it = parsed.cbegin(); it != parsed.cend(); ++it)
+        keys.insert(it.key(), it.value());
+
+    auto intKey = [&keys](const char *name, qint64 def = 0) -> qint64 {
+        const QString value = keys.value(QString::fromLatin1(name));
+        bool ok = false;
+        const qint64 result = value.toLongLong(&ok);
+        return ok ? result : def;
+    };
+    auto charKey = [&keys](const char *name, char def = 0) -> char {
+        const QString value = keys.value(QString::fromLatin1(name));
+        return value.isEmpty() ? def : value.at(0).toLatin1();
+    };
+    const char action = charKey("a", 't');
+    const qint64 quiet = intKey("q", 0);
+
+    // Feature queries are allowed only in query actions; omit optional
+    // feature keys from the reply so clients fall back to base features.
+    if (action == 'q' && keys.contains(QStringLiteral("e"))) {
+        if (quiet == 0) {
+            const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+            sendGraphicsReply(params, QString());
+        }
         return;
     }
 
-    if (action == QStringLiteral("d") || action == QStringLiteral("t") || action == QStringLiteral("T") || action == QStringLiteral("p")) {
-        m_kittyImageData += QByteArray::fromBase64(data);
-        const bool more = keys.value(QStringLiteral("m")).toInt() == 1;
-        if (more) { m_kittySavedKeys = keys; return; }
-        QByteArray imgData = m_kittyImageData;
-        m_kittyImageData.clear(); m_kittySavedKeys.clear();
+    QImage image;
 
-        if (action == QStringLiteral("p")) {
+    if (action == 't' || action == 'T' || action == 'q') {
+        const char medium = charKey("t", 'd');
+        if (medium != 'd' && medium != 'f' && medium != 't') {
+            if (quiet < 2 || action == 'q') {
+                const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+                sendGraphicsReply(params, QStringLiteral("ENOTSUPPORTED:Unsupported transmission medium"));
+            }
+            return;
+        }
+        if (firstOfTransfer && intKey("I"))
+            keys.insert(QStringLiteral("i"), QString::number(getFreeGraphicsImageId()));
+        if (firstOfTransfer || m_kittyImageId != qMax<qint64>(0, intKey("i"))) {
+            m_kittyImageId = static_cast<int>(qMax<qint64>(0, intKey("i")));
+            m_kittyImageData.clear();
+        }
+        m_kittyImageData += b64;
+        if (intKey("m") != 0) {
+            if (firstOfTransfer) {
+                m_kittySavedKeys = keys;
+                m_kittySavedKeys.remove(QStringLiteral("m"));
+            }
             return;
         }
 
-        const QString medium = keys.value(QStringLiteral("t"), QStringLiteral("d"));
-        QByteArray raw;
-        if (medium == QStringLiteral("d")) {
-            raw = imgData;
-        } else if (medium == QStringLiteral("f") || medium == QStringLiteral("t")) {
-            const QString path = QString::fromUtf8(imgData);
-            QFile f(path);
-            if (f.open(QIODevice::ReadOnly)) raw = f.readAll();
-            if (medium == QStringLiteral("t")) QFile::remove(path);
-        } else if (medium == QStringLiteral("s")) {
-            return;
+        const QByteArray rawBase64 = m_kittyImageData;
+        m_kittyImageData.clear();
+        m_kittyImageId = 0;
+        m_kittySavedKeys.clear();
+
+        QByteArray data;
+        bool readOk = true;
+        if (medium == 'd') {
+            data = QByteArray::fromBase64(rawBase64);
         } else {
-            raw = imgData;
-        }
-
-        const int fmt = keys.value(QStringLiteral("f"), QStringLiteral("32")).toInt();
-        const int w = keys.value(QStringLiteral("s")).toInt();
-        const int h = keys.value(QStringLiteral("v")).toInt();
-        const int bpp = (fmt == 24) ? 3 : 4;
-        if (keys.value(QStringLiteral("o")) == QStringLiteral("z")) {
-            const qint64 expected = qint64(w) * h * bpp;
-            if (expected > 0 && expected < 256 * 1024 * 1024) {
-                const quint32 sz = quint32(expected);
-                QByteArray wrapped;
-                wrapped.reserve(raw.size() + 4);
-                wrapped.append(char((sz >> 24) & 0xff));
-                wrapped.append(char((sz >> 16) & 0xff));
-                wrapped.append(char((sz >> 8) & 0xff));
-                wrapped.append(char(sz & 0xff));
-                wrapped.append(raw);
-                const QByteArray inflated = qUncompress(wrapped);
-                if (!inflated.isEmpty())
-                    raw = inflated;
+            const QString path = QString::fromUtf8(QByteArray::fromBase64(rawBase64));
+            // Kitty places its temporary tty-graphics-protocol files in /dev/shm
+            // on Linux; allow only that specific prefix below /dev.
+            const bool kittyTempFile = path.startsWith(QStringLiteral("/dev/shm/kitty-tty-graphics-protocol"));
+            const bool forbidden = path.isEmpty() || path.startsWith(QStringLiteral("/proc/"))
+                || path.startsWith(QStringLiteral("/sys/"))
+                || (path.startsWith(QStringLiteral("/dev/")) && !kittyTempFile);
+            QFileInfo info(path);
+            QFile file(path);
+            if (forbidden || !info.exists() || !info.isFile() || !file.open(QIODevice::ReadOnly)) {
+                readOk = false;
+            } else {
+                if (intKey("O") > 0)
+                    file.seek(intKey("O"));
+                data = intKey("S") > 0 ? file.read(intKey("S")) : file.readAll();
+                file.close();
+                if (medium == 't' && path.contains(QStringLiteral("tty-graphics-protocol")))
+                    QFile::remove(path);
+                if (data.isEmpty())
+                    readOk = false;
             }
         }
-
-        QImage img;
-        if ((fmt == 24 || fmt == 32) && w > 0 && h > 0) {
-            QImage::Format qfmt = (fmt == 24) ? QImage::Format_RGB888 : QImage::Format_RGBA8888;
-            const int bpl = w * bpp;
-            if (raw.size() >= bpl * h)
-                img = QImage(reinterpret_cast<const uchar*>(raw.constData()), w, h, bpl, qfmt).copy();
-        } else {
-            img.loadFromData(raw);
-        }
-        if (img.isNull()) {
+        if (!readOk) {
+            if (quiet < 2 || action == 'q') {
+                const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+                sendGraphicsReply(params, QStringLiteral("EBADF:Failed to read image file"));
+            }
             return;
         }
 
-        int rows = keys.value(QStringLiteral("r")).toInt();
-        int cols = keys.value(QStringLiteral("c")).toInt();
-        const int moveCursor = keys.value(QStringLiteral("C"), QStringLiteral("0")).toInt() == 1 ? 2 : 0;
-        m_screen[m_currentScreenIndex]->addPlacement(QPixmap::fromImage(img), rows, cols,
-                                                     m_screen[m_currentScreenIndex]->cursorRow(),
-                                                     m_screen[m_currentScreenIndex]->cursorColumn(),
-                                                     DTerminalGraphicsPlacement::Kitty,
-                                                     true, moveCursor, false,
-                                                     keys.value(QStringLiteral("z")).toInt(),
-                                                     imgId.toInt(),
-                                                     0, 1.0,
-                                                     keys.value(QStringLiteral("X")).toInt(),
-                                                     keys.value(QStringLiteral("Y")).toInt());
-        return;
+        if (charKey("o", '0') == 'z') {
+            const int format = static_cast<int>(intKey("f", 32));
+            qint64 expected = 0;
+            if (format == 24 || format == 32)
+                expected = (format / 8) * intKey("s") * intKey("v");
+            else if (intKey("S") > 0)
+                expected = intKey("S");
+            if (expected <= 0 || expected > 512 * 1024 * 1024)
+                expected = 64 * 1024 * 1024;
+            QByteArray zlibData(4 + data.size(), Qt::Uninitialized);
+            const quint32 len = static_cast<quint32>(expected);
+            zlibData[0] = static_cast<char>((len >> 24) & 0xff);
+            zlibData[1] = static_cast<char>((len >> 16) & 0xff);
+            zlibData[2] = static_cast<char>((len >> 8) & 0xff);
+            zlibData[3] = static_cast<char>(len & 0xff);
+            std::memcpy(zlibData.data() + 4, data.constData(), static_cast<size_t>(data.size()));
+            const QByteArray out = qUncompress(zlibData);
+            if (!out.isEmpty())
+                data = out;
+        }
+
+        const int format = static_cast<int>(intKey("f", 32));
+        if (format == 24 || format == 32) {
+            const int bpp = format / 8;
+            const qint64 w = intKey("s");
+            const qint64 h = intKey("v");
+            const qint64 byteCount = bpp * w * h;
+            if (w <= 0 || h <= 0 || byteCount <= 0 || byteCount > 256 * 1024 * 1024
+                    || data.size() < byteCount) {
+                if (quiet < 2 || action == 'q') {
+                    const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+                    sendGraphicsReply(params, QStringLiteral("EINVAL:Invalid image data"));
+                }
+                return;
+            }
+            QImage rawImage(reinterpret_cast<const uchar *>(data.constData()), static_cast<int>(w), static_cast<int>(h),
+                            static_cast<int>(w * bpp),
+                            format == 24 ? QImage::Format_RGB888 : QImage::Format_RGBA8888);
+            if (!rawImage.isNull())
+                image = rawImage.copy();
+        } else if (format == 100) {
+            image.loadFromData(data);
+        } else {
+            if (quiet < 2 || action == 'q') {
+                const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+                sendGraphicsReply(params, QStringLiteral("ENOTSUPPORTED:Unsupported image format"));
+            }
+            return;
+        }
+
+        if (image.isNull()) {
+            if (quiet < 2 || action == 'q') {
+                const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+                sendGraphicsReply(params, QStringLiteral("EINVAL:Invalid image data"));
+            }
+            return;
+        }
+
+        if (action == 'q') {
+            const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+            sendGraphicsReply(params, QString());
+            return;
+        }
+
+        if (intKey("i")) {
+            m_screen[m_currentScreenIndex]->delPlacements('i', intKey("i"), -1, 0, 0, 0);
+            m_graphicsImages.insert(static_cast<int>(intKey("i")), image);
+        }
+        if (quiet == 0 && action == 't' && intKey("i")) {
+            QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+            if (intKey("I"))
+                params += QStringLiteral(",I=") + QString::number(intKey("I"));
+            sendGraphicsReply(params, QString());
+        }
+        if (action == 't')
+            return;
+    }
+
+    if (action == 'p' || (action == 'T' && intKey("m") == 0)) {
+        QImage sourceImage;
+        if (action == 'p')
+            sourceImage = m_graphicsImages.value(static_cast<int>(intKey("i")));
+        else
+            sourceImage = image;
+
+        QPixmap pixmap = QPixmap::fromImage(sourceImage);
+        if (!pixmap.isNull()) {
+            int sx = static_cast<int>(intKey("x"));
+            int sy = static_cast<int>(intKey("y"));
+            int sw = intKey("w") > 0 ? static_cast<int>(intKey("w")) : pixmap.width() - sx;
+            int sh = intKey("h") > 0 ? static_cast<int>(intKey("h")) : pixmap.height() - sy;
+            if (sx < 0) { sw += sx; sx = 0; }
+            if (sy < 0) { sh += sy; sy = 0; }
+            if (sx < pixmap.width() && sy < pixmap.height()) {
+                sw = qMin(sw, pixmap.width() - sx);
+                sh = qMin(sh, pixmap.height() - sy);
+            } else {
+                sw = sh = 0;
+            }
+            if (sw <= 0 || sh <= 0) {
+                if (quiet < 2) {
+                    const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+                    sendGraphicsReply(params, QStringLiteral("EINVAL:Invalid source rectangle"));
+                }
+                return;
+            }
+            if (sx != 0 || sy != 0 || sw != pixmap.width() || sh != pixmap.height())
+                pixmap = pixmap.copy(sx, sy, sw, sh);
+
+            int cellWidth = 8, cellHeight = 16;
+            getCellSize(m_screen[m_currentScreenIndex], cellWidth, cellHeight);
+            if (intKey("c") > 0 || intKey("r") > 0) {
+                if (intKey("c") > 0 && intKey("r") > 0) {
+                    const QSize target(static_cast<int>(intKey("c")) * cellWidth,
+                                       static_cast<int>(intKey("r")) * cellHeight);
+                    const QSize fit = pixmap.size().scaled(target, Qt::KeepAspectRatio);
+                    pixmap = pixmap.scaled(fit, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                } else if (intKey("c") > 0) {
+                    pixmap = pixmap.scaledToWidth(qMax(1, static_cast<int>(intKey("c")) * cellWidth), Qt::SmoothTransformation);
+                } else {
+                    pixmap = pixmap.scaledToHeight(qMax(1, static_cast<int>(intKey("r")) * cellHeight), Qt::SmoothTransformation);
+                }
+            }
+
+            int rows = intKey("r") > 0 ? static_cast<int>(intKey("r")) : -1;
+            int cols = intKey("c") > 0 ? static_cast<int>(intKey("c")) : -1;
+            m_screen[m_currentScreenIndex]->addPlacement(pixmap, rows, cols, -1, -1,
+                                                         DTerminalGraphicsPlacement::Kitty,
+                                                         true,
+                                                         intKey("C") == 0 ? 1 : 0,
+                                                         true,
+                                                         static_cast<int>(intKey("z")),
+                                                         static_cast<int>(intKey("i")),
+                                                         static_cast<int>(intKey("p")),
+                                                         qBound(0.0, intKey("A", 255) / 255.0, 1.0),
+                                                         static_cast<int>(intKey("X")),
+                                                         static_cast<int>(intKey("Y")));
+            if (quiet == 0 && intKey("i")) {
+                QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+                if (intKey("I"))
+                    params += QStringLiteral(",I=") + QString::number(intKey("I"));
+                if (intKey("p", -1) >= 0)
+                    params += QStringLiteral(",p=") + QString::number(intKey("p", -1));
+                sendGraphicsReply(params, QString());
+            }
+        } else {
+            if (quiet < 2 && (intKey("i") || quiet == 0)) {
+                const QString params = QStringLiteral("i=") + QString::number(intKey("i"));
+                sendGraphicsReply(params, QStringLiteral("ENOENT:No such image"));
+            }
+        }
+    }
+
+    if (action == 'd') {
+        // Any delete command aborts an in-progress chunked upload.
+        m_kittyImageData.clear();
+        m_kittySavedKeys.clear();
+        m_kittyImageId = 0;
+
+        const char rawAction = charKey("d", 'a');
+        const char delAction = static_cast<char>(rawAction | 0x20);
+        const bool freeData = rawAction >= 'A' && rawAction <= 'Z';
+        const qint64 id = intKey("i");
+        const qint64 pid = intKey("p");
+        // x/y are 1-based cell coordinates for all actions except r/R,
+        // where they delimit an inclusive range of image ids.
+        int x = intKey("x") > 0 ? static_cast<int>(intKey("x")) - 1 : 0;
+        int y = intKey("y") > 0 ? static_cast<int>(intKey("y")) - 1 : 0;
+        const int z = static_cast<int>(intKey("z"));
+
+        if (delAction == 'r') {
+            m_screen[m_currentScreenIndex]->delPlacements('r', 0, -1,
+                                                          static_cast<int>(intKey("x")),
+                                                          static_cast<int>(intKey("y")), 0);
+        } else if (delAction == 'n') {
+            // Image-number deletion is not tracked separately; treat as no-op.
+        } else if (delAction == 'c') {
+            x = m_screen[m_currentScreenIndex]->cursorColumn();
+            y = m_screen[m_currentScreenIndex]->cursorRow();
+            m_screen[m_currentScreenIndex]->delPlacements('p', 0, -1, x, y, 0);
+        } else if (delAction == 'p' || delAction == 'q') {
+            m_screen[m_currentScreenIndex]->delPlacements(delAction, 0, -1, x, y, z);
+        } else {
+            const qint64 placementId = (delAction == 'i' && intKey("p") > 0) ? pid : -1;
+            m_screen[m_currentScreenIndex]->delPlacements(delAction, id, placementId, x, y, z);
+        }
+
+        if (freeData) {
+            if (delAction == 'a') {
+                m_graphicsImages.clear();
+            } else if (delAction == 'i' && intKey("i")) {
+                m_graphicsImages.remove(static_cast<int>(intKey("i")));
+            } else if (delAction == 'r') {
+                for (auto it = m_graphicsImages.begin(); it != m_graphicsImages.end();) {
+                    if (it.key() >= intKey("x") && it.key() <= intKey("y"))
+                        it = m_graphicsImages.erase(it);
+                    else
+                        ++it;
+                }
+            }
+        }
     }
 }
 
