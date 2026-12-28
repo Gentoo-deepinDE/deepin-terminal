@@ -1002,7 +1002,8 @@ void DTerminalParser::setParserMode(DTerminalParserMode mode)
     case ParserModeMouse1001:
     case ParserModeMouse1002:
     case ParserModeMouse1003:
-        emit programUsesMouseChanged(false);
+        m_usesMouse = true;
+        emit programUsesMouseChanged(true);
         break;
     case ParserModeMouse1007:
         emit alternateScrollingEnabled(true);
@@ -1031,7 +1032,11 @@ void DTerminalParser::resetParserMode(DTerminalParserMode mode)
     case ParserModeMouse1001:
     case ParserModeMouse1002:
     case ParserModeMouse1003:
-        emit programUsesMouseChanged(true);
+        m_usesMouse = getParserMode(ParserModeMouse1000)
+                || getParserMode(ParserModeMouse1001)
+                || getParserMode(ParserModeMouse1002)
+                || getParserMode(ParserModeMouse1003);
+        emit programUsesMouseChanged(m_usesMouse);
         break;
     case ParserModeMouse1007:
         emit alternateScrollingEnabled(false);

@@ -138,6 +138,11 @@ void DTerminalPty::setWriteable(bool writeable)
 
 void DTerminalPty::setWindowSize(int lines, int columns, int pixelWidth, int pixelHeight)
 {
+    const int oldLines = m_windowLines;
+    const int oldCols = m_windowColumns;
+    const int oldPxW = m_windowPixelColumns;
+    const int oldPxH = m_windowPixelLines;
+
     m_windowLines = lines;
     m_windowColumns = columns;
     if (pixelWidth >= 0)
@@ -146,6 +151,10 @@ void DTerminalPty::setWindowSize(int lines, int columns, int pixelWidth, int pix
         m_windowPixelLines = pixelHeight;
 
     if (m_masterFd == -1)
+        return;
+
+    if (m_windowLines == oldLines && m_windowColumns == oldCols
+            && m_windowPixelColumns == oldPxW && m_windowPixelLines == oldPxH)
         return;
 
     winsize size;

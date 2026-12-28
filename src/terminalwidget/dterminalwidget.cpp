@@ -197,6 +197,12 @@ void DTerminalWidget::wireSignals()
         m_view->setCursorShape(static_cast<DTerminalView::DCursorShape>(shape));
         m_view->setBlinkingCursor(blink);
     });
+    connect(m_session->parser(), &DTerminalParser::programUsesMouseChanged,
+            m_view, &DTerminalView::setUsesMouse);
+    connect(m_session->parser(), &DTerminalParser::alternateScrollingEnabled,
+            m_view, &DTerminalView::setAlternateScrolling);
+    connect(m_session->parser(), &DTerminalParser::programBracketedPasteModeChanged,
+            m_view, &DTerminalView::setBracketedPasteMode);
 }
 
 void DTerminalWidget::setUninstallHandler(const std::function<bool(const QString &)> &handler)

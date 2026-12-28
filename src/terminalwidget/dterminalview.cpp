@@ -840,11 +840,13 @@ void DTerminalView::drawGraphics(QPainter &painter, const QRect &rect, bool abov
             continue;
         const int y = topPadding + (historyLines + p->row - m_currentLine) * m_fontHeight + p->Y;
         const int x = leftPadding + p->col * m_fontWidth + p->X;
-        const QRectF dst(x, y, p->pixmap.width(), p->pixmap.height());
+        const int drawW = (p->cols > 0) ? p->cols * m_fontWidth : p->pixmap.width();
+        const int drawH = (p->rows > 0) ? p->rows * m_fontHeight : p->pixmap.height();
+        const QRectF dst(x, y, drawW, drawH);
         if (!dst.intersects(clipRect))
             continue;
         painter.setOpacity(savedOpacity * p->opacity);
-        painter.drawPixmap(dst, p->pixmap, QRectF(0, 0, p->pixmap.width(), p->pixmap.height()));
+        painter.drawPixmap(dst, p->pixmap, p->pixmap.rect());
     }
     painter.setOpacity(savedOpacity);
     painter.restore();
