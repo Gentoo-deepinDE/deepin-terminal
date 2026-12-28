@@ -840,13 +840,23 @@ void DTerminalView::drawGraphics(QPainter &painter, const QRect &rect, bool abov
             continue;
         const int y = topPadding + (historyLines + p->row - m_currentLine) * m_fontHeight + p->Y;
         const int x = leftPadding + p->col * m_fontWidth + p->X;
-        const int drawW = (p->cols > 0) ? p->cols * m_fontWidth : p->pixmap.width();
-        const int drawH = (p->rows > 0) ? p->rows * m_fontHeight : p->pixmap.height();
-        const QRectF dst(x, y, drawW, drawH);
+        // Keep the pixmap's natural aspect ratio; scale with font size changes.
+        const qreal scaleX = (p->cellWidth > 0) ? qreal(m_fontWidth) / qreal(p->cellWidth) : 1.0;
+        const qreal scaleY = (p->cellHeight > 0) ? qreal(m_fontHeight) / qreal(p->cellHeight) : 1.0;
+        const QRectF dst(x, y, p->pixmap.width() * scaleX, p->pixmap.height() * scaleY);
         if (!dst.intersects(clipRect))
             continue;
+        const QRect placementRect(x, y,
+                                  qMax(1, p->cols * m_fontWidth),
+                                  qMax(1, p->rows * m_fontHeight));
+        const QRect placementClip = clipRect.intersected(placementRect);
+        if (placementClip.isEmpty())
+            continue;
+        painter.save();
+        painter.setClipRect(placementClip);
         painter.setOpacity(savedOpacity * p->opacity);
         painter.drawPixmap(dst, p->pixmap, p->pixmap.rect());
+        painter.restore();
     }
     painter.setOpacity(savedOpacity);
     painter.restore();

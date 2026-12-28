@@ -1610,6 +1610,8 @@ void DTerminalScreen::addPlacement(QPixmap pixmap,
     p->scrolling = scrolling;
     p->X = X;
     p->Y = Y;
+    p->cellWidth = cellWidth;
+    p->cellHeight = cellHeight;
     p->source = source;
 
     if (!leaveText)

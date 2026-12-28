@@ -35,6 +35,8 @@ struct DTerminalGraphicsPlacement {
     int cols = 0;
     int rows = 0;
     qreal opacity = 1.0;
+    int cellWidth = 0;
+    int cellHeight = 0;
     bool scrolling = true;
     enum Source { Sixel, ITerm, Kitty } source = Sixel;
 };
