@@ -2015,10 +2015,11 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
         if (!keys.contains(it.key())) keys.insert(it.key(), it.value());
     const QString action = keys.value(QStringLiteral("a"), QStringLiteral("t"));
     const bool quiet = keys.value(QStringLiteral("q")).toInt() == 2;
-    auto replyId = [&]() { return QStringLiteral("i=%1").arg(keys.value(QStringLiteral("i"))); };
+    const QString imgId = keys.value(QStringLiteral("i"));
+    const QString replyParams = imgId.isEmpty() ? QString() : QStringLiteral("i=%1").arg(imgId);
 
     if (action == QStringLiteral("q")) {
-        if (!quiet) sendGraphicsReply(replyId(), QString());
+        if (!quiet) sendGraphicsReply(replyParams, QString());
         return;
     }
 
@@ -2030,7 +2031,6 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
         m_kittyImageData.clear(); m_kittySavedKeys.clear();
 
         if (action == QStringLiteral("p")) {
-            if (!quiet) sendGraphicsReply(replyId(), QStringLiteral("ENOENT"));
             return;
         }
 
@@ -2044,25 +2044,44 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
             if (f.open(QIODevice::ReadOnly)) raw = f.readAll();
             if (medium == QStringLiteral("t")) QFile::remove(path);
         } else if (medium == QStringLiteral("s")) {
-            if (!quiet) sendGraphicsReply(replyId(), QStringLiteral("ENOSUP"));
             return;
         } else {
             raw = imgData;
         }
 
-        QImage img;
         const int fmt = keys.value(QStringLiteral("f"), QStringLiteral("32")).toInt();
         const int w = keys.value(QStringLiteral("s")).toInt();
         const int h = keys.value(QStringLiteral("v")).toInt();
+        const int bpp = (fmt == 24) ? 3 : 4;
+        if (keys.value(QStringLiteral("o")) == QStringLiteral("z")) {
+            const qint64 expected = qint64(w) * h * bpp;
+            if (expected > 0 && expected < 256 * 1024 * 1024) {
+                const quint32 sz = quint32(expected);
+                QByteArray wrapped;
+                wrapped.reserve(raw.size() + 4);
+                wrapped.append(char((sz >> 24) & 0xff));
+                wrapped.append(char((sz >> 16) & 0xff));
+                wrapped.append(char((sz >> 8) & 0xff));
+                wrapped.append(char(sz & 0xff));
+                wrapped.append(raw);
+                const QByteArray inflated = qUncompress(wrapped);
+                if (!inflated.isEmpty())
+                    raw = inflated;
+            }
+        }
+
+        QImage img;
         if ((fmt == 24 || fmt == 32) && w > 0 && h > 0) {
             QImage::Format qfmt = (fmt == 24) ? QImage::Format_RGB888 : QImage::Format_RGBA8888;
-            const int bpl = w * ((fmt == 24) ? 3 : 4);
+            const int bpl = w * bpp;
             if (raw.size() >= bpl * h)
                 img = QImage(reinterpret_cast<const uchar*>(raw.constData()), w, h, bpl, qfmt).copy();
         } else {
             img.loadFromData(raw);
         }
-        if (img.isNull()) { if (!quiet) sendGraphicsReply(replyId(), QStringLiteral("ENOENT")); return; }
+        if (img.isNull()) {
+            return;
+        }
 
         int rows = keys.value(QStringLiteral("r")).toInt();
         int cols = keys.value(QStringLiteral("c")).toInt();
@@ -2073,15 +2092,12 @@ void DTerminalParser::processGraphicsToken(const QByteArray &payload)
                                                      DTerminalGraphicsPlacement::Kitty,
                                                      true, moveCursor, false,
                                                      keys.value(QStringLiteral("z")).toInt(),
-                                                     keys.value(QStringLiteral("i")).toInt(),
+                                                     imgId.toInt(),
                                                      0, 1.0,
                                                      keys.value(QStringLiteral("X")).toInt(),
                                                      keys.value(QStringLiteral("Y")).toInt());
-        if (!quiet) sendGraphicsReply(replyId(), QString());
         return;
     }
-
-    if (!quiet) sendGraphicsReply(replyId(), QStringLiteral("ENOSUP"));
 }
 
 // --- Sixel ---
