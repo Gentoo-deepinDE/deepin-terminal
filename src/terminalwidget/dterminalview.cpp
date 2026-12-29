@@ -938,7 +938,8 @@ void DTerminalView::drawCharacters(QPainter &painter, const QRect &rect,
             // 逐码点裁剪会被格宽截断；自然排布与旧版 TerminalDisplay 一致
             QRectF drawRect(rect.topLeft(), rect.size());
             drawRect.setHeight(rect.height() + m_drawTextAdditionHeight);
-            painter.drawText(drawRect, Qt::AlignBottom, QChar(0x202D) + text);
+            painter.drawText(drawRect, Qt::AlignBottom | Qt::TextDontClip,
+                             QChar(0x202D) + text);
         }
     }
 }
